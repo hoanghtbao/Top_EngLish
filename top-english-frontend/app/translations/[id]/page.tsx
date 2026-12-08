@@ -17,6 +17,7 @@ import {
   BookOpen,
   CheckCircle2,
   Eye,
+  EyeOff,
   KeyRound,
   Languages,
   Lightbulb,
@@ -85,6 +86,150 @@ function buildLevel2Hint(userInput: string, sampleAnswer: string): {
   return { nextWord, maskedSkeleton };
 }
 
+interface LiveCharCell {
+  char: string;
+  state: "correct" | "wrong" | "pending" | "peek";
+}
+
+interface LiveWordSlot {
+  wordIndex: number;
+  punct: string;
+  status: "pending" | "active-ok" | "active-wrong" | "correct" | "wrong";
+  cells: LiveCharCell[];
+}
+
+/**
+ * Tạo khung ký tự *** theo từng từ của câu mẫu và tô màu xanh/đỏ theo thời gian thực khi người học gõ.
+ * - Tự động nhận diện biến thể đồng nghĩa (acceptedVariants) khớp nhất với những gì học viên đang gõ.
+ * - Hỗ trợ hé lộ cục bộ từng ô *** khi người học bấm trực tiếp vào từ đang bí.
+ */
+function buildLiveMaskSlots(
+  userInput: string,
+  sampleAnswer: string,
+  acceptedVariants: string[] | undefined,
+  peekMap: Record<number, number>,
+): { slots: LiveWordSlot[]; correctWordsCount: number; totalWords: number } {
+  const candidates = [sampleAnswer, ...(acceptedVariants || [])].filter(Boolean);
+  const normalizeWord = (w: string) =>
+    w
+      .toLowerCase()
+      .replace(/[’‘`]/g, "'")
+      .replace(/[^a-z0-9']/g, "");
+
+  const endsWithSpace = /\s$/.test(userInput);
+  const rawUserWords = userInput.trim() ? userInput.trim().split(/\s+/) : [];
+  const normUserWords = rawUserWords.map(normalizeWord);
+
+  // Chọn câu đích (mẫu chính hoặc biến thể) khớp nhiều từ đầu nhất với phần người dùng đã gõ
+  let bestTarget = sampleAnswer;
+  if (normUserWords.length > 0 && candidates.length > 1) {
+    let bestScore = -1;
+    for (const cand of candidates) {
+      const candWords = cand.trim().split(/\s+/).map(normalizeWord);
+      let score = 0;
+      for (let i = 0; i < Math.min(normUserWords.length, candWords.length); i++) {
+        if (normUserWords[i] === candWords[i]) {
+          score += 2;
+        } else if (candWords[i].startsWith(normUserWords[i]) && normUserWords[i].length > 0) {
+          score += 1;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = cand;
+      }
+    }
+  }
+
+  const targetRawWords = bestTarget.trim().split(/\s+/).filter(Boolean);
+  let correctWordsCount = 0;
+
+  const slots: LiveWordSlot[] = targetRawWords.map((rawWord, idx) => {
+    const match = rawWord.match(/^([a-zA-Z0-9'’`-]+)(.*)$/);
+    const core = match ? match[1] : rawWord;
+    const punct = match ? match[2] : "";
+    const targetCoreNorm = normalizeWord(core);
+
+    const hasUserWord = idx < rawUserWords.length;
+    const isActiveWord = idx === rawUserWords.length - 1 && !endsWithSpace;
+    const peekLevel = peekMap[idx] || 0;
+
+    if (!hasUserWord) {
+      const cells: LiveCharCell[] = core.split("").map((ch, ci) => {
+        if (peekLevel >= 2) {
+          return { char: ch, state: "peek" };
+        }
+        if (peekLevel === 1 && ci === 0) {
+          return { char: ch, state: "peek" };
+        }
+        return { char: "*", state: "pending" };
+      });
+      return { wordIndex: idx, punct, status: "pending", cells };
+    }
+
+    const typedRaw = rawUserWords[idx];
+    const typedCore = typedRaw.replace(/[^a-zA-Z0-9'’`-]/g, "");
+    const typedNorm = normalizeWord(typedCore);
+
+    // Khớp hoàn toàn từ này
+    if (typedNorm === targetCoreNorm && targetCoreNorm.length > 0) {
+      correctWordsCount++;
+      return {
+        wordIndex: idx,
+        punct,
+        status: "correct",
+        cells: core.split("").map((ch) => ({ char: ch, state: "correct" })),
+      };
+    }
+
+    // So từng ký tự để sáng xanh ký tự đúng, sáng đỏ ký tự sai
+    const cells: LiveCharCell[] = [];
+    let hasAnyWrong = false;
+
+    for (let ci = 0; ci < core.length; ci++) {
+      const expectedChar = core[ci];
+      const typedChar = typedCore[ci];
+
+      if (typedChar === undefined) {
+        if (isActiveWord) {
+          if (peekLevel >= 2 || (peekLevel === 1 && ci === 0)) {
+            cells.push({ char: expectedChar, state: "peek" });
+          } else {
+            cells.push({ char: "*", state: "pending" });
+          }
+        } else {
+          // Đã sang từ kế tiếp nhưng từ này bị thiếu ký tự -> báo đỏ vị trí thiếu
+          hasAnyWrong = true;
+          cells.push({ char: "*", state: "wrong" });
+        }
+      } else if (typedChar.toLowerCase() === expectedChar.toLowerCase()) {
+        cells.push({ char: expectedChar, state: "correct" });
+      } else {
+        hasAnyWrong = true;
+        cells.push({ char: typedChar, state: "wrong" });
+      }
+    }
+
+    // Nếu người dùng gõ dư ký tự so với độ dài từ gốc
+    if (typedCore.length > core.length) {
+      hasAnyWrong = true;
+      for (let extra = core.length; extra < typedCore.length; extra++) {
+        cells.push({ char: typedCore[extra], state: "wrong" });
+      }
+    }
+
+    const status: LiveWordSlot["status"] = isActiveWord
+      ? hasAnyWrong
+        ? "active-wrong"
+        : "active-ok"
+      : "wrong";
+
+    return { wordIndex: idx, punct, status, cells };
+  });
+
+  return { slots, correctWordsCount, totalWords: targetRawWords.length };
+}
+
 function TranslationPracticeContent() {
   const params = useParams();
   const router = useRouter();
@@ -109,6 +254,10 @@ function TranslationPracticeContent() {
 
   // Toggle bảng ôn lại công thức ngay trong màn hình luyện tập
   const [showCheatSheet, setShowCheatSheet] = useState(false);
+
+  // Toggle khung ký tự *** phản hồi xanh/đỏ trực tiếp và lưu các ô từ người học bấm hé lộ
+  const [showLiveMask, setShowLiveMask] = useState(true);
+  const [peekedWords, setPeekedWords] = useState<Record<number, number>>({});
 
   const loadLesson = useCallback(async () => {
     if (!idOrSlug) return;
@@ -155,12 +304,32 @@ function TranslationPracticeContent() {
     return buildLevel2Hint(userInput, currentSentence.enSample);
   }, [userInput, currentSentence]);
 
+  const liveMask = useMemo(() => {
+    if (!currentSentence) return { slots: [], correctWordsCount: 0, totalWords: 0 };
+    return buildLiveMaskSlots(
+      userInput,
+      currentSentence.enSample,
+      currentSentence.acceptedVariants,
+      peekedWords,
+    );
+  }, [userInput, currentSentence, peekedWords]);
+
   const goToSentence = (idx: number) => {
     if (!lesson || idx < 0 || idx >= lesson.sentences.length) return;
     setCurrentIdx(idx);
     setUserInput(passedAnswers[String(idx)] || "");
     setHintLevel(0);
+    setPeekedWords({});
     setLastResult(null);
+  };
+
+  const handlePeekWord = (wordIndex: number) => {
+    playClickSound();
+    setPeekedWords((prev) => {
+      const current = prev[wordIndex] || 0;
+      const next = current >= 2 ? 2 : current + 1;
+      return { ...prev, [wordIndex]: next };
+    });
   };
 
   const handleRevealHint = () => {
@@ -274,6 +443,7 @@ function TranslationPracticeContent() {
     setCurrentIdx(0);
     setUserInput("");
     setHintLevel(0);
+    setPeekedWords({});
     setLastResult(null);
     setPhase("practice");
   };
@@ -759,6 +929,93 @@ function TranslationPracticeContent() {
                   placeholder="Gõ bản dịch tiếng Anh của bạn tại đây... (Nhấn Enter để kiểm tra)"
                   className="w-full p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/90 border-2 border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:outline-none text-sm sm:text-base font-semibold text-slate-900 dark:text-white resize-none transition"
                 />
+
+                {/* Khung ký tự *** theo từng từ — sáng Xanh khi gõ đúng, sáng Đỏ khi gõ sai */}
+                <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      <span className="text-slate-700 dark:text-slate-200 font-extrabold">
+                        Khung kiểm tra trực tiếp (***):
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold">
+                        {liveMask.correctWordsCount}/{liveMask.totalWords} từ đúng
+                      </span>
+                      <span className="hidden sm:inline text-slate-400">
+                        • Xanh: đúng · Đỏ: sai · Bấm vào ô *** để hé lộ từ
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playClickSound();
+                        setShowLiveMask((v) => !v);
+                      }}
+                      className="text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {showLiveMask ? (
+                        <>
+                          <EyeOff className="size-3.5" /> Ẩn khung ***
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="size-3.5" /> Hiện khung ***
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {showLiveMask && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {liveMask.slots.map((slot) => {
+                        const chipStyle =
+                          slot.status === "correct"
+                            ? "bg-emerald-100 dark:bg-emerald-950/70 border-emerald-400 dark:border-emerald-700 shadow-xs"
+                            : slot.status === "wrong" || slot.status === "active-wrong"
+                              ? "bg-rose-50 dark:bg-rose-950/60 border-rose-400 dark:border-rose-700 ring-1 ring-rose-400/30"
+                              : slot.status === "active-ok"
+                                ? "bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-400/30"
+                                : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-amber-400";
+
+                        return (
+                          <button
+                            key={slot.wordIndex}
+                            type="button"
+                            onClick={() => handlePeekWord(slot.wordIndex)}
+                            title={
+                              slot.status === "correct"
+                                ? "Từ này bạn đã gõ chính xác!"
+                                : "Bấm 1 lần để hé lộ chữ cái đầu, bấm lần 2 để xem cả từ"
+                            }
+                            className={`px-2.5 py-1 rounded-xl border font-mono text-xs sm:text-sm font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center ${chipStyle}`}
+                          >
+                            {slot.cells.map((cell, ci) => (
+                              <span
+                                key={ci}
+                                className={
+                                  cell.state === "correct"
+                                    ? "text-emerald-700 dark:text-emerald-300"
+                                    : cell.state === "wrong"
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : cell.state === "peek"
+                                        ? "text-amber-600 dark:text-amber-400"
+                                        : "text-slate-400 dark:text-slate-500"
+                                }
+                              >
+                                {cell.char}
+                              </span>
+                            ))}
+                            {slot.punct && (
+                              <span className="text-slate-400 dark:text-slate-500 ml-0.5">
+                                {slot.punct}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <button
