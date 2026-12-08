@@ -237,30 +237,48 @@ export class AiService {
 
     this.lastGeminiError = null;
 
-    // Chuỗi 4 model độc lập đã kiểm chứng: nếu model chính quá tải (503) sẽ tự chuyển ngay sang model rảnh khác
-    const attempts: Array<{ model: string; delayMs: number; disableThinking: boolean }> = [
+    // Chuỗi 5 lần thử qua nhiều model & cấu hình tương thích tối đa (nếu model nào báo 503 hoặc 400 do config thì thử tiếp)
+    const attempts: Array<{
+      model: string;
+      delayMs: number;
+      disableThinking: boolean;
+      minimalConfig?: boolean;
+    }> = [
       { model: 'gemini-2.5-flash', delayMs: 0, disableThinking: true },
-      { model: 'gemini-3.5-flash-lite', delayMs: 400, disableThinking: false },
-      { model: 'gemini-3.5-flash', delayMs: 800, disableThinking: true },
-      { model: 'gemini-flash-lite-latest', delayMs: 1200, disableThinking: false },
+      { model: 'gemini-3.5-flash', delayMs: 400, disableThinking: true },
+      { model: 'gemini-3-flash-preview', delayMs: 600, disableThinking: false },
+      { model: 'gemini-3.5-flash-lite', delayMs: 800, disableThinking: false },
+      { model: 'gemini-flash-lite-latest', delayMs: 1000, disableThinking: false, minimalConfig: true },
     ];
 
+    const extractGoogleError = (rawText: string): string => {
+      try {
+        const parsed = JSON.parse(rawText);
+        const st = parsed?.error?.status ? `${parsed.error.status}: ` : '';
+        const msg = parsed?.error?.message || rawText;
+        return `${st}${String(msg)}`.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '[REDACTED]').slice(0, 220);
+      } catch {
+        return rawText.slice(0, 180);
+      }
+    };
+
     for (let i = 0; i < attempts.length; i++) {
-      const { model, delayMs, disableThinking } = attempts[i];
+      const { model, delayMs, disableThinking, minimalConfig } = attempts[i];
       if (delayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
 
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
-        const generationConfig: Record<string, unknown> = {
-          temperature: 0.2,
-          ...(maxOutputTokens ? { maxOutputTokens } : {}),
-        };
+        const generationConfig: Record<string, unknown> = minimalConfig
+          ? { temperature: 0.2 }
+          : {
+              temperature: 0.2,
+              ...(maxOutputTokens ? { maxOutputTokens } : {}),
+            };
 
-        if (expectJson) {
+        if (expectJson && !minimalConfig) {
           generationConfig.responseMimeType = 'application/json';
-          // Chỉ tắt thinking tokens trên các model hỗ trợ thinking để tránh lỗi 400 ở dòng lite
           if (disableThinking) {
             generationConfig.thinkingConfig = { thinkingBudget: 0 };
           }
@@ -290,23 +308,25 @@ export class AiService {
 
         if (!response.ok) {
           const errorText = await response.text();
+          const detail = extractGoogleError(errorText);
           this.logger.warn(
-            `Gemini API (${model}, lần ${i + 1}/${attempts.length}) mã lỗi ${response.status}: ${errorText.slice(0, 220)}`,
+            `Gemini API (${model}, lần ${i + 1}/${attempts.length}) mã lỗi ${response.status}: ${detail}`,
           );
           if (response.status === 429) {
-            this.lastGeminiError =
-              'GEMINI_API_KEY đang chạm giới hạn lượt gọi miễn phí (429). Vui lòng đợi khoảng 30–60 giây rồi thử lại.';
+            this.lastGeminiError = `Giới hạn lượt gọi Gemini (429): ${detail}`;
             continue;
           }
           if ([500, 502, 503, 504].includes(response.status)) {
-            this.lastGeminiError = `Google Gemini đang bận tạm thời (mã ${response.status}) ở các model dự phòng.`;
+            this.lastGeminiError = `Google Gemini tạm bận (${response.status}): ${detail}`;
             continue;
           }
           if ([400, 401, 403].includes(response.status)) {
-            this.lastGeminiError = `GEMINI_API_KEY trên máy chủ bị từ chối hoặc không hợp lệ (mã ${response.status}). Hãy kiểm tra lại biến GEMINI_API_KEY trên Render / .env.`;
-            // Nếu lỗi 400 do model cụ thể thì thử model kế tiếp, còn 401/403 thì dừng luôn
-            if (response.status === 400) continue;
-            return null;
+            this.lastGeminiError = `Google Gemini trả mã ${response.status} (${model}): ${detail}`;
+            // Nếu lỗi location (FAILED_PRECONDITION) hoặc 401/403 thì dừng sớm đỡ chờ
+            if (response.status === 401 || response.status === 403 || detail.includes('FAILED_PRECONDITION')) {
+              return null;
+            }
+            continue;
           }
           continue;
         }
