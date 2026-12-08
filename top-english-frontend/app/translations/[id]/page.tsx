@@ -248,6 +248,7 @@ function TranslationPracticeContent() {
 
   const [userInput, setUserInput] = useState("");
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2 | 3>(0);
+  const [isHintVisible, setIsHintVisible] = useState(false);
   const [checking, setChecking] = useState(false);
   const [lastResult, setLastResult] = useState<CheckTranslationResult | null>(null);
   const [xpAwardedThisSession, setXpAwardedThisSession] = useState(0);
@@ -319,6 +320,7 @@ function TranslationPracticeContent() {
     setCurrentIdx(idx);
     setUserInput(passedAnswers[String(idx)] || "");
     setHintLevel(0);
+    setIsHintVisible(false);
     setPeekedWords({});
     setLastResult(null);
   };
@@ -327,7 +329,8 @@ function TranslationPracticeContent() {
     playClickSound();
     setPeekedWords((prev) => {
       const current = prev[wordIndex] || 0;
-      const next = current >= 2 ? 2 : current + 1;
+      // Bấm lần 1: hé lộ chữ đầu, lần 2: xem cả từ, lần 3: ẩn lại thành *** để tự gõ
+      const next = current >= 2 ? 0 : current + 1;
       return { ...prev, [wordIndex]: next };
     });
   };
@@ -335,7 +338,13 @@ function TranslationPracticeContent() {
   const handleRevealHint = () => {
     playClickSound();
     setHintLevel((prev) => (prev < 3 ? ((prev + 1) as 1 | 2 | 3) : 3));
+    setIsHintVisible(true);
   };
+
+  const hasPeekedAnyWord = useMemo(
+    () => Object.values(peekedWords).some((v) => v > 0),
+    [peekedWords],
+  );
 
   const handleInsertNextWord = () => {
     if (!level2Hint.nextWord) return;
@@ -443,6 +452,7 @@ function TranslationPracticeContent() {
     setCurrentIdx(0);
     setUserInput("");
     setHintLevel(0);
+    setIsHintVisible(false);
     setPeekedWords({});
     setLastResult(null);
     setPhase("practice");
@@ -835,8 +845,25 @@ function TranslationPracticeContent() {
               </div>
 
               {/* Progressive 3-Level Hint Box */}
-              {hintLevel > 0 && (
+              {hintLevel > 0 && isHintVisible && (
                 <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 flex flex-col gap-2.5 animate-in fade-in duration-150">
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-amber-200/70 dark:border-amber-800/50">
+                    <span className="text-[11px] font-extrabold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1.5">
+                      <Lightbulb className="size-3.5" />
+                      <span>Gợi ý đang mở (Nấc {hintLevel}/3) — lướt nhanh rồi ẩn đi để tự nhớ nhé!</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playClickSound();
+                        setIsHintVisible(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-amber-100 dark:bg-slate-900 dark:hover:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+                    >
+                      <EyeOff className="size-3.5" /> Ẩn gợi ý
+                    </button>
+                  </div>
+
                   {/* Nấc 1: Từ khóa */}
                   {hintLevel >= 1 && (
                     <div className="flex flex-col gap-1">
@@ -945,24 +972,38 @@ function TranslationPracticeContent() {
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playClickSound();
-                        setShowLiveMask((v) => !v);
-                      }}
-                      className="text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {showLiveMask ? (
-                        <>
-                          <EyeOff className="size-3.5" /> Ẩn khung ***
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="size-3.5" /> Hiện khung ***
-                        </>
+                    <div className="flex items-center gap-3">
+                      {showLiveMask && hasPeekedAnyWord && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickSound();
+                            setPeekedWords({});
+                          }}
+                          className="text-[11px] font-bold text-amber-600 hover:text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <EyeOff className="size-3.5" /> Ẩn từ đã hé lộ
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickSound();
+                          setShowLiveMask((v) => !v);
+                        }}
+                        className="text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {showLiveMask ? (
+                          <>
+                            <EyeOff className="size-3.5" /> Ẩn khung ***
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="size-3.5" /> Hiện khung ***
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {showLiveMask && (
@@ -985,7 +1026,7 @@ function TranslationPracticeContent() {
                             title={
                               slot.status === "correct"
                                 ? "Từ này bạn đã gõ chính xác!"
-                                : "Bấm 1 lần để hé lộ chữ cái đầu, bấm lần 2 để xem cả từ"
+                                : "Bấm lần 1: hé lộ chữ đầu · Lần 2: xem cả từ · Lần 3: ẩn lại thành ***"
                             }
                             className={`px-2.5 py-1 rounded-xl border font-mono text-xs sm:text-sm font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center ${chipStyle}`}
                           >
@@ -1018,27 +1059,52 @@ function TranslationPracticeContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <button
-                    type="button"
-                    onClick={handleRevealHint}
-                    disabled={hintLevel >= 3}
-                    className="h-10 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 disabled:opacity-50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    {hintLevel < 2 ? (
-                      <Lightbulb className="size-4" />
-                    ) : (
-                      <Eye className="size-4" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRevealHint}
+                      disabled={hintLevel >= 3}
+                      className="h-10 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 disabled:opacity-50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      {hintLevel < 2 ? (
+                        <Lightbulb className="size-4" />
+                      ) : (
+                        <Eye className="size-4" />
+                      )}
+                      <span>
+                        {hintLevel === 0
+                          ? "Gợi ý Nấc 1 (Từ khóa)"
+                          : hintLevel === 1
+                            ? "Gợi ý Nấc 2 (Từ kế tiếp)"
+                            : hintLevel === 2
+                              ? "Gợi ý Nấc 3 (Đáp án mẫu)"
+                              : "Đã mở tối đa 3 nấc gợi ý"}
+                      </span>
+                    </button>
+
+                    {hintLevel > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickSound();
+                          setIsHintVisible((v) => !v);
+                        }}
+                        className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        {isHintVisible ? (
+                          <>
+                            <EyeOff className="size-3.5" />
+                            <span>Ẩn gợi ý</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="size-3.5" />
+                            <span>Xem lại gợi ý (Nấc {hintLevel})</span>
+                          </>
+                        )}
+                      </button>
                     )}
-                    <span>
-                      {hintLevel === 0
-                        ? "Gợi ý Nấc 1 (Từ khóa)"
-                        : hintLevel === 1
-                          ? "Gợi ý Nấc 2 (Từ kế tiếp)"
-                          : hintLevel === 2
-                            ? "Gợi ý Nấc 3 (Đáp án mẫu)"
-                            : "Đã mở tối đa 3 nấc gợi ý"}
-                    </span>
-                  </button>
+                  </div>
 
                   <div className="flex items-center gap-2">
                     <button
