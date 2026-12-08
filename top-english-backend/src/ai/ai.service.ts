@@ -178,7 +178,10 @@ export class AiService {
             for (const line of lines) {
               const trimmedLine = line.trim();
               if (trimmedLine.startsWith('GEMINI_API_KEY=')) {
-                const val = trimmedLine.replace('GEMINI_API_KEY=', '').trim();
+                const val = trimmedLine
+                  .replace('GEMINI_API_KEY=', '')
+                  .trim()
+                  .replace(/^['"]|['"]$/g, '');
                 if (val && !val.startsWith('#')) {
                   key = val;
                   process.env.GEMINI_API_KEY = key;
@@ -193,7 +196,8 @@ export class AiService {
       }
     }
 
-    return key && key.length > 0 ? key : null;
+    const cleanedKey = key ? key.replace(/^['"]|['"]$/g, '').trim() : null;
+    return cleanedKey && cleanedKey.length > 0 ? cleanedKey : null;
   }
 
   /**
@@ -213,7 +217,8 @@ export class AiService {
 
   /**
    * Gọi Google Gemini API nếu backend đã cấu hình API Key trong .env
-   * Hỗ trợ systemInstruction chính thức để áp đặt các hàng rào bảo mật (Hard Guardrails)
+   * - Tự động tắt thinkingBudget khi cần JSON thuần (nhanh hơn 3-5 lần & tránh tràn maxOutputTokens)
+   * - Tự động thử lại (retry + backoff) khi gặp lỗi quá tải tạm thời 503/429/500 và fallback sang alias gemini-flash-latest
    */
   private async callGemini(
     prompt: string,
@@ -224,63 +229,91 @@ export class AiService {
     const key = this.getApiKey();
     if (!key) return null;
 
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
-      const payload: any = {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: prompt }],
-          },
-        ],
-        generationConfig: {
+    const attempts: Array<{ model: string; delayMs: number }> = [
+      { model: 'gemini-2.5-flash', delayMs: 0 },
+      { model: 'gemini-2.5-flash', delayMs: 1200 },
+      { model: 'gemini-flash-latest', delayMs: 2000 },
+    ];
+
+    for (let i = 0; i < attempts.length; i++) {
+      const { model, delayMs } = attempts[i];
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+        const generationConfig: Record<string, unknown> = {
           temperature: 0.2,
           ...(maxOutputTokens ? { maxOutputTokens } : {}),
-        },
-      };
-
-      if (systemInstruction) {
-        payload.systemInstruction = {
-          parts: [{ text: systemInstruction }],
         };
-      }
 
-      if (expectJson) {
-        payload.generationConfig.responseMimeType = 'application/json';
-      }
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        this.logger.warn(`Gemini API phản hồi mã lỗi ${response.status}: ${errorText}`);
-        return null;
-      }
-
-      const data = await response.json();
-      const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!textOutput) return null;
-
-      if (expectJson) {
-        const firstBrace = textOutput.indexOf('{');
-        const lastBrace = textOutput.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace !== -1) {
-          const jsonSub = textOutput.substring(firstBrace, lastBrace + 1);
-          return JSON.parse(jsonSub);
+        if (expectJson) {
+          generationConfig.responseMimeType = 'application/json';
+          // Tắt thinking tokens cho phản hồi JSON để tốc độ phản hồi nhanh (~5-6s cho 15 câu) và không bị cắt cụt JSON
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
         }
-        const cleanJson = textOutput.replace(/```json/gi, '').replace(/```/g, '').trim();
-        return JSON.parse(cleanJson);
-      }
 
-      return textOutput;
-    } catch (err: any) {
-      this.logger.warn(`Lỗi khi kết nối Google Gemini API: ${err.message}. Chuyển sang Smart Engine dự phòng.`);
-      return null;
+        const payload: Record<string, unknown> = {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: prompt }],
+            },
+          ],
+          generationConfig,
+        };
+
+        if (systemInstruction) {
+          payload.systemInstruction = {
+            parts: [{ text: systemInstruction }],
+          };
+        }
+
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          this.logger.warn(
+            `Gemini API (${model}, lần ${i + 1}/${attempts.length}) mã lỗi ${response.status}: ${errorText.slice(0, 220)}`,
+          );
+          // Nếu lỗi tạm thời (429/500/503/504) thì thử lần kế tiếp
+          if ([429, 500, 502, 503, 504].includes(response.status)) {
+            continue;
+          }
+          return null;
+        }
+
+        const data = await response.json();
+        const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!textOutput) continue;
+
+        if (expectJson) {
+          const firstBrace = textOutput.indexOf('{');
+          const lastBrace = textOutput.lastIndexOf('}');
+          if (firstBrace !== -1 && lastBrace !== -1) {
+            const jsonSub = textOutput.substring(firstBrace, lastBrace + 1);
+            return JSON.parse(jsonSub);
+          }
+          const cleanJson = textOutput.replace(/```json/gi, '').replace(/```/g, '').trim();
+          return JSON.parse(cleanJson);
+        }
+
+        return textOutput;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Lỗi khi gọi Google Gemini API (${model}, lần ${i + 1}/${attempts.length}): ${msg}`,
+        );
+      }
     }
+
+    this.logger.warn('Tất cả các lần thử gọi Google Gemini đều thất bại. Chuyển sang Smart Engine dự phòng.');
+    return null;
   }
 
   /**

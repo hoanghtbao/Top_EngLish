@@ -78,12 +78,14 @@ export function TranslationEditorModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [aiInfoMsg, setAiInfoMsg] = useState<string | null>(null);
+  const [aiIsFallback, setAiIsFallback] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab("info");
     setErrorMsg(null);
     setAiInfoMsg(null);
+    setAiIsFallback(false);
     setCollapsedMap({});
 
     if (initialLesson) {
@@ -178,9 +180,15 @@ export function TranslationEditorModal({
         } else {
           setCollapsedMap({});
         }
+        const isOfflineFallback = d.provider.toLowerCase().includes("offline");
+        setAiIsFallback(isOfflineFallback);
         setAiInfoMsg(
-          `✨ ${d.provider} đã tạo xong ${d.formulas.length} công thức, ${d.keyVocabs.length} từ khóa và ${generatedSentences.length} câu dịch! Bạn có thể rà soát lại rồi bấm Lưu.`,
+          isOfflineFallback
+            ? `⚠️ Google Gemini đang quá tải tạm thời (503) nên hệ thống tạm trả về ${generatedSentences.length} câu mẫu Offline. Bạn hãy bấm "Tạo nháp bằng AI" lại sau vài giây để nhận nội dung chuẩn theo chủ đề "${topic.trim()}".`
+            : `✨ ${d.provider} đã tạo xong ${d.formulas.length} công thức, ${d.keyVocabs.length} từ khóa và ${generatedSentences.length} câu dịch theo chủ đề "${topic.trim()}"!`,
         );
+        // Tự động chuyển sang tab Danh sách câu để giáo viên xem kết quả ngay
+        setActiveTab("sentences");
       }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Không thể tạo nháp bằng AI.");
@@ -226,8 +234,12 @@ export function TranslationEditorModal({
           const base = prev.filter((item) => item.vi.trim() || item.enSample.trim());
           return [...base, ...added];
         });
+        const isOfflineFallback = res.data.provider.toLowerCase().includes("offline");
+        setAiIsFallback(isOfflineFallback);
         setAiInfoMsg(
-          `✨ ${res.data.provider} đã nối thêm ${added.length} câu dịch mới (không trùng câu cũ)!`,
+          isOfflineFallback
+            ? `⚠️ Google Gemini đang quá tải tạm thời — đã nối thêm ${added.length} câu mẫu Offline. Bạn có thể thử bấm lại sau vài giây.`
+            : `✨ ${res.data.provider} đã nối thêm ${added.length} câu dịch mới theo chủ đề "${topic.trim()}" (không trùng câu cũ)!`,
         );
       }
     } catch (err: unknown) {
@@ -368,16 +380,24 @@ export function TranslationEditorModal({
 
         {/* AI Quick Draft Bar */}
         <div className="px-5 py-3 bg-gradient-to-r from-purple-50 via-indigo-50 to-teal-50 dark:from-purple-950/40 dark:via-indigo-950/30 dark:to-teal-950/30 border-b border-purple-200/70 dark:border-purple-900/50 shrink-0">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="flex items-center gap-1.5 text-xs font-extrabold text-purple-700 dark:text-purple-300 shrink-0">
               <Sparkles className="size-4" />
-              <span>AI Tạo nháp nhanh:</span>
+              <span>AI Tạo nháp:</span>
             </div>
+            <input
+              type="text"
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="Chủ đề (VD: Office, Travel...)"
+              className="sm:w-36 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-700 text-xs font-bold text-slate-900 dark:text-white"
+              title="Chủ đề chính để AI biên soạn bài dịch"
+            />
             <input
               type="text"
               value={aiContext}
               onChange={(e) => setAiContext(e.target.value)}
-              placeholder="Mô tả thêm (VD: Xin nghỉ phép, phỏng vấn IT, họp khách hàng...)"
+              placeholder="Ngữ cảnh chi tiết (VD: Xin nghỉ phép, đặt phòng khách sạn...)"
               className="flex-1 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-xs text-slate-800 dark:text-slate-100"
             />
             <select
@@ -411,7 +431,13 @@ export function TranslationEditorModal({
             </button>
           </div>
           {aiInfoMsg && (
-            <p className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <p
+              className={`mt-2 text-[11px] font-semibold ${
+                aiIsFallback
+                  ? "text-amber-700 dark:text-amber-300"
+                  : "text-emerald-700 dark:text-emerald-300"
+              }`}
+            >
               {aiInfoMsg}
             </p>
           )}
