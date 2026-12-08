@@ -106,6 +106,7 @@ export interface TranslationDraftInput {
   level: string;
   mode: 'sentences' | 'paragraph';
   sentenceCount: number;
+  existingSentences?: string[];
 }
 
 export interface TranslationDraftResponse {
@@ -218,6 +219,7 @@ export class AiService {
     prompt: string,
     expectJson = true,
     systemInstruction?: string,
+    maxOutputTokens?: number,
   ): Promise<any> {
     const key = this.getApiKey();
     if (!key) return null;
@@ -233,6 +235,7 @@ export class AiService {
         ],
         generationConfig: {
           temperature: 0.2,
+          ...(maxOutputTokens ? { maxOutputTokens } : {}),
         },
       };
 
@@ -1616,15 +1619,42 @@ Trả về DUY NHẤT một JSON hợp lệ:
   }
 
   /**
-   * 9. AI tự động tạo nháp bài luyện dịch theo chủ đề cho Giáo viên / Admin
-   * @param input Chủ đề, bối cảnh, trình độ CEFR, chế độ câu rời/đoạn văn và số câu
+   * 9. AI tự động tạo nháp bài luyện dịch theo chủ đề cho Giáo viên / Admin (hỗ trợ tối đa 30 câu, tự chia đợt chống cắt JSON)
+   * @param input Chủ đề, bối cảnh, trình độ CEFR, chế độ câu rời/đoạn văn, số câu (3-30) và danh sách câu đã có (nếu tạo nối tiếp)
    * @returns Bản nháp đầy đủ công thức, từ khóa và danh sách câu dịch Việt-Anh
    */
   async generateTranslationDraft(
     input: TranslationDraftInput,
   ): Promise<TranslationDraftResponse> {
-    const count = Math.max(3, Math.min(12, input.sentenceCount || 6));
+    const count = Math.max(3, Math.min(30, input.sentenceCount || 6));
+    const existingList = (input.existingSentences || []).map((s) => s.trim()).filter(Boolean);
     const key = this.getApiKey();
+
+    type RawSentence = {
+      vi?: string;
+      enSample?: string;
+      acceptedVariants?: string[];
+      hints?: string[];
+      grammarNote?: string;
+    };
+
+    const sanitizeSentences = (arr: unknown, limit: number) => {
+      if (!Array.isArray(arr)) return [];
+      return (arr as RawSentence[])
+        .filter((s) => s?.vi && s?.enSample)
+        .slice(0, limit)
+        .map((s) => ({
+          vi: String(s.vi).trim(),
+          enSample: String(s.enSample).trim(),
+          acceptedVariants: Array.isArray(s.acceptedVariants)
+            ? s.acceptedVariants.map((x) => String(x).trim()).filter(Boolean)
+            : [],
+          hints: Array.isArray(s.hints)
+            ? s.hints.map((x) => String(x).trim()).filter(Boolean)
+            : [],
+          grammarNote: String(s.grammarNote || '').trim(),
+        }));
+    };
 
     if (key) {
       const modeDesc =
@@ -1632,12 +1662,22 @@ Trả về DUY NHẤT một JSON hợp lệ:
           ? 'một ĐOẠN VĂN hoàn chỉnh, mạch lạc được tách thành các câu liên kết chặt chẽ với nhau'
           : 'các CÂU ĐƠN thực tế theo cùng một chủ đề, độ khó tăng dần';
 
-      const prompt = `Bạn là chuyên gia biên soạn giáo trình tiếng Anh TopEnglish. Hãy tạo 1 bài luyện dịch Việt -> Anh hoàn chỉnh:
+      // Đợt 1: tối đa 15 câu kèm công thức & từ khóa để JSON gọn, không bị cắt cụt
+      const firstBatchCount = Math.min(count, 15);
+      const avoidBlock =
+        existingList.length > 0
+          ? `\nDANH SÁCH CÂU ĐÃ CÓ (TUYỆT ĐỐI KHÔNG ĐƯỢC LẶP LẠI Ý HOẶC CÂU TƯƠNG TỰ):\n${existingList
+              .slice(-25)
+              .map((s, idx) => `${idx + 1}. ${s}`)
+              .join('\n')}\n`
+          : '';
+
+      const firstPrompt = `Bạn là chuyên gia biên soạn giáo trình tiếng Anh TopEnglish. Hãy tạo bài luyện dịch Việt -> Anh hoàn chỉnh:
 - Chủ đề: "${input.topic}"
 - Ngữ cảnh bổ sung: "${input.context || 'Giao tiếp và ứng dụng thực tế'}"
 - Trình độ CEFR: "${input.level}"
 - Dạng bài: ${modeDesc}
-- Số lượng câu bắt buộc: ${count} câu.
+- Số lượng câu bắt buộc: ĐÚNG ${firstBatchCount} câu.${avoidBlock}
 
 Yêu cầu trả về DUY NHẤT JSON hợp lệ có cấu trúc:
 {
@@ -1668,26 +1708,60 @@ Yêu cầu trả về DUY NHẤT JSON hợp lệ có cấu trúc:
     }
   ]
 }
-Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
+Lưu ý: tạo 3-5 formulas, 6-8 keyVocabs và đúng ${firstBatchCount} sentences.`;
 
-      const geminiResult = await this.callGemini(prompt, true);
-      if (
-        geminiResult &&
-        Array.isArray(geminiResult.sentences) &&
-        geminiResult.sentences.length > 0
-      ) {
+      const firstResult = await this.callGemini(firstPrompt, true, undefined, 8192);
+      const batch1Sentences = sanitizeSentences(firstResult?.sentences, firstBatchCount);
+
+      if (firstResult && batch1Sentences.length > 0) {
+        let allSentences = [...batch1Sentences];
+
+        // Đợt 2: nếu giáo viên yêu cầu > 15 câu (tối đa 30 câu), tự động sinh phần câu còn lại không trùng lặp
+        const remainingCount = count - allSentences.length;
+        if (remainingCount > 0) {
+          const allSoFar = [...existingList, ...allSentences.map((s) => s.vi)];
+          const secondPrompt = `Tiếp tục biên soạn thêm ĐÚNG ${remainingCount} câu dịch Việt -> Anh mới cho chủ đề "${input.topic}" (ngữ cảnh: "${input.context || 'Giao tiếp thực tế'}", trình độ CEFR: "${input.level}", dạng: ${modeDesc}).
+
+DANH SÁCH CÂU ĐÃ CÓ (BẮT BUỘC VIẾT CÂU HOÀN TOÀN MỚI, KHÔNG TRÙNG Ý):
+${allSoFar.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}
+
+Trả về DUY NHẤT JSON hợp lệ:
+{
+  "sentences": [
+    {
+      "vi": "Câu tiếng Việt mới cần dịch",
+      "enSample": "Câu tiếng Anh mẫu chuẩn xác",
+      "acceptedVariants": ["1 cách dịch tiếng Anh đồng nghĩa khác"],
+      "hints": ["từ khóa gợi ý 1", "từ khóa gợi ý 2"],
+      "grammarNote": "Ghi chú ngữ pháp ngắn"
+    }
+  ]
+}`;
+
+          const secondResult = await this.callGemini(secondPrompt, true, undefined, 8192);
+          const batch2Sentences = sanitizeSentences(secondResult?.sentences, remainingCount);
+          const seenVi = new Set(allSentences.map((s) => s.vi.toLowerCase()));
+          for (const item of batch2Sentences) {
+            if (!seenVi.has(item.vi.toLowerCase())) {
+              seenVi.add(item.vi.toLowerCase());
+              allSentences.push(item);
+            }
+          }
+          allSentences = allSentences.slice(0, count);
+        }
+
         return {
           provider: 'Google Gemini 2.5 Flash',
-          title: String(geminiResult.title || `${input.topic} – Luyện dịch (${input.level})`).trim(),
+          title: String(firstResult.title || `${input.topic} – Luyện dịch (${input.level})`).trim(),
           topic: input.topic.trim(),
           level: input.level,
           mode: input.mode,
           description: String(
-            geminiResult.description ||
+            firstResult.description ||
               `Luyện dịch chủ đề ${input.topic} trình độ ${input.level} kèm công thức và từ khóa gợi ý.`,
           ).trim(),
-          formulas: Array.isArray(geminiResult.formulas)
-            ? geminiResult.formulas
+          formulas: Array.isArray(firstResult.formulas)
+            ? firstResult.formulas
                 .filter((f: { pattern?: string; meaning?: string }) => f?.pattern && f?.meaning)
                 .map(
                   (f: {
@@ -1703,8 +1777,8 @@ Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
                   }),
                 )
             : [],
-          keyVocabs: Array.isArray(geminiResult.keyVocabs)
-            ? geminiResult.keyVocabs
+          keyVocabs: Array.isArray(firstResult.keyVocabs)
+            ? firstResult.keyVocabs
                 .filter((v: { word?: string; meaning?: string }) => v?.word && v?.meaning)
                 .map(
                   (v: { word: string; phonetic?: string; meaning: string }) => ({
@@ -1714,33 +1788,12 @@ Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
                   }),
                 )
             : [],
-          sentences: geminiResult.sentences
-            .slice(0, count)
-            .filter((s: { vi?: string; enSample?: string }) => s?.vi && s?.enSample)
-            .map(
-              (s: {
-                vi: string;
-                enSample: string;
-                acceptedVariants?: string[];
-                hints?: string[];
-                grammarNote?: string;
-              }) => ({
-                vi: String(s.vi).trim(),
-                enSample: String(s.enSample).trim(),
-                acceptedVariants: Array.isArray(s.acceptedVariants)
-                  ? s.acceptedVariants.map((x) => String(x).trim()).filter(Boolean)
-                  : [],
-                hints: Array.isArray(s.hints)
-                  ? s.hints.map((x) => String(x).trim()).filter(Boolean)
-                  : [],
-                grammarNote: String(s.grammarNote || '').trim(),
-              }),
-            ),
+          sentences: allSentences,
         };
       }
     }
 
-    // Smart Offline Fallback khi chưa có GEMINI_API_KEY hoặc API tạm bận
+    // Smart Offline Fallback (15 câu đa dạng) khi chưa có GEMINI_API_KEY hoặc API tạm bận
     const fallbackSentences = [
       {
         vi: 'Tôi muốn đặt một cuộc họp với nhóm vào sáng mai.',
@@ -1796,7 +1849,100 @@ Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
         hints: ['cảm ơn vì = thank you for + V-ing', 'đúng hạn = on time'],
         grammarNote: 'Sau giới từ "for" dùng động từ dạng V-ing.',
       },
+      {
+        vi: 'Tôi xin lỗi vì đã trả lời email của bạn muộn.',
+        enSample: 'I apologize for replying to your email late.',
+        acceptedVariants: [
+          'I am sorry for replying to your email late.',
+          'Sorry for the late reply to your email.',
+        ],
+        hints: ['xin lỗi vì = apologize for + V-ing', 'trả lời = reply to'],
+        grammarNote: 'Cấu trúc: apologize for + V-ing.',
+      },
+      {
+        vi: 'Chúng ta hãy kiểm tra lại kế hoạch trước khi gửi cho quản lý.',
+        enSample: 'Let us review the plan again before sending it to the manager.',
+        acceptedVariants: [
+          'Let us double-check the plan before sending it to the manager.',
+          'Let us check the plan again before sending it to our manager.',
+        ],
+        hints: ['kiểm tra lại = review / double-check', 'quản lý = manager'],
+        grammarNote: 'Sau "before" dùng V-ing khi cùng chủ ngữ.',
+      },
+      {
+        vi: 'Tôi đã đính kèm tài liệu mới nhất trong email này.',
+        enSample: 'I have attached the latest document to this email.',
+        acceptedVariants: [
+          'I have attached the latest file to this email.',
+          'Please find the latest document attached to this email.',
+        ],
+        hints: ['đính kèm = attach', 'tài liệu mới nhất = the latest document'],
+        grammarNote: 'Thì Hiện tại hoàn thành: S + have/has + V3/ed.',
+      },
+      {
+        vi: 'Cuộc họp hôm nay sẽ bị hoãn đến 3 giờ chiều.',
+        enSample: 'Today meeting will be postponed until 3 PM.',
+        acceptedVariants: [
+          'The meeting today will be postponed until 3 PM.',
+          'Today meeting will be delayed until 3 PM.',
+        ],
+        hints: ['bị hoãn = be postponed', 'cho đến = until'],
+        grammarNote: 'Thể bị động Tương lai đơn: will be + V3/ed.',
+      },
+      {
+        vi: 'Bạn có thể chia sẻ màn hình của bạn được không?',
+        enSample: 'Could you please share your screen?',
+        acceptedVariants: ['Can you share your screen?', 'Could you share your screen, please?'],
+        hints: ['chia sẻ màn hình = share your screen'],
+        grammarNote: 'Mẫu câu yêu cầu lịch sự trong họp trực tuyến.',
+      },
+      {
+        vi: 'Tôi cần thêm hai ngày để hoàn thiện bản thiết kế.',
+        enSample: 'I need two more days to finalize the design.',
+        acceptedVariants: [
+          'I need two more days to complete the design.',
+          'I need another two days to finish the design.',
+        ],
+        hints: ['thêm hai ngày = two more days', 'hoàn thiện = finalize'],
+        grammarNote: 'Cấu trúc: need + thời gian + to V.',
+      },
+      {
+        vi: 'Chúng tôi mong nhận được phản hồi sớm từ bạn.',
+        enSample: 'We look forward to hearing from you soon.',
+        acceptedVariants: [
+          'I look forward to hearing from you soon.',
+          'We look forward to receiving your feedback soon.',
+        ],
+        hints: ['mong chờ = look forward to + V-ing', 'phản hồi = feedback'],
+        grammarNote: 'Sau "look forward to" bắt buộc dùng V-ing.',
+      },
+      {
+        vi: 'Anh ấy luôn đến văn phòng sớm để chuẩn bị công việc.',
+        enSample: 'He always arrives at the office early to prepare for work.',
+        acceptedVariants: ['He always comes to the office early to prepare for his work.'],
+        hints: ['đến văn phòng = arrive at the office', 'sớm = early'],
+        grammarNote: 'Thì Hiện tại đơn với trạng từ tần suất "always".',
+      },
+      {
+        vi: 'Hãy đảm bảo rằng mọi người đều nhận được lịch họp mới.',
+        enSample: 'Please make sure that everyone receives the new meeting schedule.',
+        acceptedVariants: [
+          'Make sure everyone gets the new meeting schedule.',
+          'Please ensure that everyone receives the new meeting schedule.',
+        ],
+        hints: ['đảm bảo rằng = make sure that', 'lịch họp = meeting schedule'],
+        grammarNote: 'Chủ ngữ "everyone" chia động từ số ít (receives).',
+      },
     ];
+
+    const existingLower = new Set(existingList.map((x) => x.toLowerCase()));
+    const filteredFallback = fallbackSentences.filter(
+      (s) => !existingLower.has(s.vi.toLowerCase()),
+    );
+    const chosenFallback = (filteredFallback.length > 0 ? filteredFallback : fallbackSentences).slice(
+      0,
+      Math.min(count, fallbackSentences.length),
+    );
 
     return {
       provider: 'Smart Offline Engine',
@@ -1832,7 +1978,7 @@ Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
         { word: 'client', phonetic: '/ˈklaɪ.ənt/', meaning: 'khách hàng' },
         { word: 'on time', phonetic: '/ɒn taɪm/', meaning: 'đúng hạn, đúng giờ' },
       ],
-      sentences: fallbackSentences.slice(0, Math.min(count, fallbackSentences.length)),
+      sentences: chosenFallback,
     };
   }
 }

@@ -5,7 +5,7 @@
  */
 
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsArray, IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator';
 import { EnglishLevel } from '../../topics/enums/english-level.enum';
 
 export class GenerateTranslationDraftDto {
@@ -29,10 +29,19 @@ export class GenerateTranslationDraftDto {
   @IsIn(['sentences', 'paragraph'])
   mode?: 'sentences' | 'paragraph';
 
-  @ApiPropertyOptional({ example: 6, minimum: 3, maximum: 12 })
+  @ApiPropertyOptional({ example: 6, minimum: 3, maximum: 30 })
   @IsOptional()
   @IsInt()
   @Min(3)
-  @Max(12)
+  @Max(30)
   sentenceCount?: number;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Danh sách các câu tiếng Việt đã có để AI tạo thêm câu mới không bị trùng lặp',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  existingSentences?: string[];
 }

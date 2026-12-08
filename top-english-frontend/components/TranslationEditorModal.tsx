@@ -9,6 +9,8 @@
 import React, { useEffect, useState } from "react";
 import {
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   FileText,
   Languages,
   Loader2,
@@ -66,8 +68,12 @@ export function TranslationEditorModal({
 
   // AI Draft state
   const [aiContext, setAiContext] = useState("");
-  const [aiCount, setAiCount] = useState(6);
+  const [aiCount, setAiCount] = useState(10);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiAppending, setAiAppending] = useState(false);
+
+  // Trạng thái thu gọn / mở rộng từng thẻ câu khi bài dài 15-30 câu
+  const [collapsedMap, setCollapsedMap] = useState<Record<number, boolean>>({});
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -78,6 +84,7 @@ export function TranslationEditorModal({
     setActiveTab("info");
     setErrorMsg(null);
     setAiInfoMsg(null);
+    setCollapsedMap({});
 
     if (initialLesson) {
       setTitle(initialLesson.title || "");
@@ -153,17 +160,26 @@ export function TranslationEditorModal({
         setDescription(d.description);
         setFormulas(d.formulas || []);
         setKeyVocabs(d.keyVocabs || []);
-        setSentences(
-          (d.sentences || []).map((s) => ({
-            vi: s.vi,
-            enSample: s.enSample,
-            acceptedVariantsText: (s.acceptedVariants || []).join("\n"),
-            hintsText: (s.hints || []).join(", "),
-            grammarNote: s.grammarNote || "",
-          })),
-        );
+        const generatedSentences = (d.sentences || []).map((s) => ({
+          vi: s.vi,
+          enSample: s.enSample,
+          acceptedVariantsText: (s.acceptedVariants || []).join("\n"),
+          hintsText: (s.hints || []).join(", "),
+          grammarNote: s.grammarNote || "",
+        }));
+        setSentences(generatedSentences);
+        // Nếu sinh > 8 câu, giữ mở 3 câu đầu và thu gọn các câu sau để dễ quan sát
+        if (generatedSentences.length > 8) {
+          const initialCollapsed: Record<number, boolean> = {};
+          generatedSentences.forEach((_, idx) => {
+            if (idx >= 3) initialCollapsed[idx] = true;
+          });
+          setCollapsedMap(initialCollapsed);
+        } else {
+          setCollapsedMap({});
+        }
         setAiInfoMsg(
-          `✨ ${d.provider} đã tạo xong ${d.formulas.length} công thức, ${d.keyVocabs.length} từ khóa và ${d.sentences.length} câu dịch! Bạn có thể rà soát lại rồi bấm Lưu.`,
+          `✨ ${d.provider} đã tạo xong ${d.formulas.length} công thức, ${d.keyVocabs.length} từ khóa và ${generatedSentences.length} câu dịch! Bạn có thể rà soát lại rồi bấm Lưu.`,
         );
       }
     } catch (err: unknown) {
@@ -171,6 +187,68 @@ export function TranslationEditorModal({
     } finally {
       setAiLoading(false);
     }
+  };
+
+  /**
+   * AI tạo thêm câu nối tiếp vào cuối danh sách mà không ghi đè các câu giáo viên đã soạn
+   */
+  const handleAiAppendSentences = async (extraCount: number) => {
+    if (!topic.trim()) {
+      setErrorMsg("Vui lòng nhập tên chủ đề trước khi dùng AI tạo thêm câu.");
+      return;
+    }
+    try {
+      setAiAppending(true);
+      setErrorMsg(null);
+      const existingVi = sentences.map((s) => s.vi.trim()).filter(Boolean);
+      const res = await fetchApi<TranslationDraftResponse>("/translations/ai-generate-draft", {
+        method: "POST",
+        body: JSON.stringify({
+          topic: topic.trim(),
+          context: aiContext.trim() || undefined,
+          level,
+          mode,
+          sentenceCount: extraCount,
+          existingSentences: existingVi,
+        }),
+      });
+
+      if (res.success && res.data && res.data.sentences.length > 0) {
+        const added = res.data.sentences.map((s) => ({
+          vi: s.vi,
+          enSample: s.enSample,
+          acceptedVariantsText: (s.acceptedVariants || []).join("\n"),
+          hintsText: (s.hints || []).join(", "),
+          grammarNote: s.grammarNote || "",
+        }));
+        setSentences((prev) => {
+          // Bỏ dòng trống mặc định ban đầu nếu chưa nhập gì
+          const base = prev.filter((item) => item.vi.trim() || item.enSample.trim());
+          return [...base, ...added];
+        });
+        setAiInfoMsg(
+          `✨ ${res.data.provider} đã nối thêm ${added.length} câu dịch mới (không trùng câu cũ)!`,
+        );
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Không thể tạo thêm câu bằng AI.");
+    } finally {
+      setAiAppending(false);
+    }
+  };
+
+  const toggleSentenceCollapse = (idx: number) => {
+    setCollapsedMap((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
+
+  const setAllCollapsed = (collapsed: boolean) => {
+    const next: Record<number, boolean> = {};
+    if (collapsed) {
+      sentences.forEach((_, idx) => {
+        next[idx] = true;
+      });
+    }
+    setCollapsedMap(next);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -307,7 +385,7 @@ export function TranslationEditorModal({
               onChange={(e) => setAiCount(Number(e.target.value))}
               className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-xs font-bold text-slate-800 dark:text-slate-100"
             >
-              {[4, 5, 6, 8, 10].map((n) => (
+              {[4, 5, 6, 8, 10, 15, 20, 25, 30].map((n) => (
                 <option key={n} value={n}>
                   {n} câu
                 </option>
@@ -700,144 +778,251 @@ export function TranslationEditorModal({
 
           {activeTab === "sentences" && (
             <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs text-slate-500">
-                  Mỗi câu gồm đề tiếng Việt, đáp án tiếng Anh mẫu, các cách dịch tương đương (mỗi dòng 1 câu) và từ khóa gợi ý (ngăn cách dấu phẩy).
-                </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSentences((prev) => [
-                      ...prev,
-                      {
-                        vi: "",
-                        enSample: "",
-                        acceptedVariantsText: "",
-                        hintsText: "",
-                        grammarNote: "",
-                      },
-                    ])
-                  }
-                  className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <Plus className="size-3.5" /> Thêm câu
-                </button>
-              </div>
-
-              {sentences.map((s, idx) => (
-                <div
-                  key={idx}
-                  className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col gap-2.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
-                      Câu #{idx + 1}
-                    </span>
-                    {sentences.length > 1 && (
+              {/* Thanh công cụ Tab 3: Thu gọn/Mở rộng + AI tạo nối tiếp + Thêm câu thủ công */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                    Tổng: {sentences.length} câu
+                  </span>
+                  {sentences.length > 2 && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setSentences((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-xs text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 font-bold cursor-pointer"
+                        onClick={() => setAllCollapsed(true)}
+                        className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer"
                       >
-                        <Trash2 className="size-3.5" /> Xóa câu
+                        Thu gọn tất cả
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllCollapsed(false)}
+                        className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer"
+                      >
+                        Mở rộng tất cả
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={aiAppending || aiLoading}
+                    onClick={() => handleAiAppendSentences(5)}
+                    className="h-8 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/50 dark:hover:bg-purple-950/80 disabled:opacity-50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    title="AI sinh thêm 5 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                  >
+                    {aiAppending ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3.5" />
+                    )}
+                    <span>+5 câu AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiAppending || aiLoading}
+                    onClick={() => handleAiAppendSentences(10)}
+                    className="h-8 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    title="AI sinh thêm 10 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                  >
+                    {aiAppending ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="size-3.5" />
+                    )}
+                    <span>+10 câu AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextIdx = sentences.length;
+                      setSentences((prev) => [
+                        ...prev,
+                        {
+                          vi: "",
+                          enSample: "",
+                          acceptedVariantsText: "",
+                          hintsText: "",
+                          grammarNote: "",
+                        },
+                      ]);
+                      setCollapsedMap((prev) => ({ ...prev, [nextIdx]: false }));
+                    }}
+                    className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Plus className="size-3.5" /> Thêm câu
+                  </button>
+                </div>
+              </div>
+
+              {sentences.map((s, idx) => {
+                const isCollapsed = Boolean(collapsedMap[idx]);
+                return (
+                  <div
+                    key={idx}
+                    className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col gap-3"
+                  >
+                    {/* Header thẻ câu: hỗ trợ bấm thu gọn / mở rộng nhanh */}
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleSentenceCollapse(idx)}
+                        className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer group"
+                      >
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold shrink-0">
+                          Câu #{idx + 1}
+                        </span>
+                        {isCollapsed ? (
+                          <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                            <strong className="text-slate-800 dark:text-slate-100">
+                              {s.vi || "(Chưa nhập tiếng Việt)"}
+                            </strong>
+                            <span className="mx-1.5 text-emerald-600">→</span>
+                            <span>{s.enSample || "(Chưa nhập tiếng Anh)"}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-slate-400 group-hover:text-emerald-600 transition">
+                            Nhấn để thu gọn
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleSentenceCollapse(idx)}
+                          className="size-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 flex items-center justify-center cursor-pointer"
+                          title={isCollapsed ? "Mở rộng để chỉnh sửa" : "Thu gọn"}
+                        >
+                          {isCollapsed ? (
+                            <ChevronDown className="size-3.5" />
+                          ) : (
+                            <ChevronUp className="size-3.5" />
+                          )}
+                        </button>
+                        {sentences.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setSentences((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-xs text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 font-bold cursor-pointer"
+                          >
+                            <Trash2 className="size-3.5" /> Xóa
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bố cục 2 cột đối xứng: Trái (Đề Việt + Gợi ý) | Phải (Đáp án Anh + Cách dịch tương đương) */}
+                    {!isCollapsed && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        {/* CỘT TRÁI: Đề tiếng Việt & Gợi ý học tập */}
+                        <div className="flex flex-col gap-2.5 p-3 rounded-xl bg-white/70 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-700/70">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                              Câu tiếng Việt *
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={s.vi}
+                              onChange={(e) =>
+                                setSentences((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, vi: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="Nhập câu tiếng Việt cần dịch..."
+                              className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white resize-none"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              Gợi ý từ khóa (Nấc 1 – ngăn cách dấu phẩy)
+                            </label>
+                            <input
+                              type="text"
+                              value={s.hintsText}
+                              onChange={(e) =>
+                                setSentences((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, hintsText: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="VD: báo cáo = report, hạn chót = deadline"
+                              className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              Ghi chú công thức / ngữ pháp
+                            </label>
+                            <input
+                              type="text"
+                              value={s.grammarNote}
+                              onChange={(e) =>
+                                setSentences((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, grammarNote: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="VD: Dùng Could you please + V(bare)?"
+                              className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        {/* CỘT PHẢI: Toàn bộ Đáp án tiếng Anh & Các cách dịch tương đương */}
+                        <div className="flex flex-col gap-2.5 p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/50">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                              Đáp án tiếng Anh mẫu *
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={s.enSample}
+                              onChange={(e) =>
+                                setSentences((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, enSample: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              placeholder="Nhập câu tiếng Anh chuẩn..."
+                              className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 text-xs font-semibold text-slate-900 dark:text-white resize-none"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1 flex-1">
+                            <label className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300/90">
+                              Các cách dịch tương đương khác (mỗi dòng 1 câu)
+                            </label>
+                            <textarea
+                              rows={4}
+                              value={s.acceptedVariantsText}
+                              onChange={(e) =>
+                                setSentences((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, acceptedVariantsText: e.target.value }
+                                      : item,
+                                  ),
+                                )
+                              }
+                              placeholder="Mỗi dòng nhập 1 câu tiếng Anh đồng nghĩa được chấp nhận ngay lập tức..."
+                              className="flex-1 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 text-xs text-slate-900 dark:text-white resize-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
                     )}
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        Câu tiếng Việt *
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={s.vi}
-                        onChange={(e) =>
-                          setSentences((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, vi: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="Nhập câu tiếng Việt cần dịch..."
-                        className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white resize-none"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        Đáp án tiếng Anh mẫu *
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={s.enSample}
-                        onChange={(e) =>
-                          setSentences((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, enSample: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="Nhập câu tiếng Anh chuẩn..."
-                        className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white resize-none"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        Gợi ý từ khóa (Nấc 1 – ngăn cách dấu phẩy)
-                      </label>
-                      <input
-                        type="text"
-                        value={s.hintsText}
-                        onChange={(e) =>
-                          setSentences((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, hintsText: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="VD: báo cáo = report, hạn chót = deadline"
-                        className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        Ghi chú công thức / ngữ pháp
-                      </label>
-                      <input
-                        type="text"
-                        value={s.grammarNote}
-                        onChange={(e) =>
-                          setSentences((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, grammarNote: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="VD: Dùng Could you please + V(bare)?"
-                        className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2 flex flex-col gap-1">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                        Các cách dịch tương đương khác (tùy chọn – mỗi dòng 1 câu)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={s.acceptedVariantsText}
-                        onChange={(e) =>
-                          setSentences((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, acceptedVariantsText: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="Mỗi dòng nhập 1 câu tiếng Anh đồng nghĩa được chấp nhận ngay lập tức..."
-                        className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white resize-none"
-                      />
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

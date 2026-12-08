@@ -1193,6 +1193,7 @@ export class TranslationsService implements OnModuleInit {
       level: dto.level || EnglishLevel.A2,
       mode: dto.mode || 'sentences',
       sentenceCount: dto.sentenceCount || 6,
+      existingSentences: dto.existingSentences,
     });
   }
 }
