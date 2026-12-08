@@ -184,7 +184,7 @@ export function TranslationEditorModal({
         setAiIsFallback(isOfflineFallback);
         setAiInfoMsg(
           isOfflineFallback
-            ? `⚠️ Google Gemini đang quá tải tạm thời (503) nên hệ thống tạm trả về ${generatedSentences.length} câu mẫu Offline. Bạn hãy bấm "Tạo nháp bằng AI" lại sau vài giây để nhận nội dung chuẩn theo chủ đề "${topic.trim()}".`
+            ? `⚠️ ${d.fallbackReason || "Google Gemini chưa phản hồi"} — Đang tạm dùng ${generatedSentences.length} câu mẫu Offline.`
             : `✨ ${d.provider} đã tạo xong ${d.formulas.length} công thức, ${d.keyVocabs.length} từ khóa và ${generatedSentences.length} câu dịch theo chủ đề "${topic.trim()}"!`,
         );
         // Tự động chuyển sang tab Danh sách câu để giáo viên xem kết quả ngay
@@ -238,7 +238,7 @@ export function TranslationEditorModal({
         setAiIsFallback(isOfflineFallback);
         setAiInfoMsg(
           isOfflineFallback
-            ? `⚠️ Google Gemini đang quá tải tạm thời — đã nối thêm ${added.length} câu mẫu Offline. Bạn có thể thử bấm lại sau vài giây.`
+            ? `⚠️ ${res.data.fallbackReason || "Google Gemini chưa phản hồi"} — Đã nối thêm ${added.length} câu mẫu Offline.`
             : `✨ ${res.data.provider} đã nối thêm ${added.length} câu dịch mới theo chủ đề "${topic.trim()}" (không trùng câu cũ)!`,
         );
       }

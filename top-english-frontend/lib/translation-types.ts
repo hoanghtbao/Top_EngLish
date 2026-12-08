@@ -78,6 +78,7 @@ export interface CheckTranslationResult {
 
 export interface TranslationDraftResponse {
   provider: string;
+  fallbackReason?: string;
   title: string;
   topic: string;
   level: EnglishLevelCode;

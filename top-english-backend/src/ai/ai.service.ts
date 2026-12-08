@@ -111,6 +111,7 @@ export interface TranslationDraftInput {
 
 export interface TranslationDraftResponse {
   provider: string;
+  fallbackReason?: string;
   title: string;
   topic: string;
   level: string;
@@ -140,6 +141,7 @@ export interface TranslationDraftResponse {
 export class AiService {
   private readonly logger = new Logger(AiService.name);
   private apiKey: string | null = null;
+  private lastGeminiError: string | null = null;
 
   constructor(private readonly configService: ConfigService) {
     this.apiKey = this.getApiKey();
@@ -227,16 +229,24 @@ export class AiService {
     maxOutputTokens?: number,
   ): Promise<any> {
     const key = this.getApiKey();
-    if (!key) return null;
+    if (!key) {
+      this.lastGeminiError =
+        'Chưa cấu hình biến môi trường GEMINI_API_KEY trên máy chủ Backend (Render hoặc tệp .env).';
+      return null;
+    }
 
-    const attempts: Array<{ model: string; delayMs: number }> = [
-      { model: 'gemini-2.5-flash', delayMs: 0 },
-      { model: 'gemini-2.5-flash', delayMs: 1200 },
-      { model: 'gemini-flash-latest', delayMs: 2000 },
+    this.lastGeminiError = null;
+
+    // Chuỗi 4 model độc lập đã kiểm chứng: nếu model chính quá tải (503) sẽ tự chuyển ngay sang model rảnh khác
+    const attempts: Array<{ model: string; delayMs: number; disableThinking: boolean }> = [
+      { model: 'gemini-2.5-flash', delayMs: 0, disableThinking: true },
+      { model: 'gemini-3.5-flash-lite', delayMs: 400, disableThinking: false },
+      { model: 'gemini-3.5-flash', delayMs: 800, disableThinking: true },
+      { model: 'gemini-flash-lite-latest', delayMs: 1200, disableThinking: false },
     ];
 
     for (let i = 0; i < attempts.length; i++) {
-      const { model, delayMs } = attempts[i];
+      const { model, delayMs, disableThinking } = attempts[i];
       if (delayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
@@ -250,8 +260,10 @@ export class AiService {
 
         if (expectJson) {
           generationConfig.responseMimeType = 'application/json';
-          // Tắt thinking tokens cho phản hồi JSON để tốc độ phản hồi nhanh (~5-6s cho 15 câu) và không bị cắt cụt JSON
-          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+          // Chỉ tắt thinking tokens trên các model hỗ trợ thinking để tránh lỗi 400 ở dòng lite
+          if (disableThinking) {
+            generationConfig.thinkingConfig = { thinkingBudget: 0 };
+          }
         }
 
         const payload: Record<string, unknown> = {
@@ -281,16 +293,30 @@ export class AiService {
           this.logger.warn(
             `Gemini API (${model}, lần ${i + 1}/${attempts.length}) mã lỗi ${response.status}: ${errorText.slice(0, 220)}`,
           );
-          // Nếu lỗi tạm thời (429/500/503/504) thì thử lần kế tiếp
-          if ([429, 500, 502, 503, 504].includes(response.status)) {
+          if (response.status === 429) {
+            this.lastGeminiError =
+              'GEMINI_API_KEY đang chạm giới hạn lượt gọi miễn phí (429). Vui lòng đợi khoảng 30–60 giây rồi thử lại.';
             continue;
           }
-          return null;
+          if ([500, 502, 503, 504].includes(response.status)) {
+            this.lastGeminiError = `Google Gemini đang bận tạm thời (mã ${response.status}) ở các model dự phòng.`;
+            continue;
+          }
+          if ([400, 401, 403].includes(response.status)) {
+            this.lastGeminiError = `GEMINI_API_KEY trên máy chủ bị từ chối hoặc không hợp lệ (mã ${response.status}). Hãy kiểm tra lại biến GEMINI_API_KEY trên Render / .env.`;
+            // Nếu lỗi 400 do model cụ thể thì thử model kế tiếp, còn 401/403 thì dừng luôn
+            if (response.status === 400) continue;
+            return null;
+          }
+          continue;
         }
 
         const data = await response.json();
         const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!textOutput) continue;
+        if (!textOutput) {
+          this.lastGeminiError = `Model ${model} không trả về nội dung văn bản.`;
+          continue;
+        }
 
         if (expectJson) {
           const firstBrace = textOutput.indexOf('{');
@@ -306,6 +332,7 @@ export class AiService {
         return textOutput;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
+        this.lastGeminiError = `Lỗi kết nối tới Google Gemini (${model}): ${msg}`;
         this.logger.warn(
           `Lỗi khi gọi Google Gemini API (${model}, lần ${i + 1}/${attempts.length}): ${msg}`,
         );
@@ -1979,6 +2006,11 @@ Trả về DUY NHẤT JSON hợp lệ:
 
     return {
       provider: 'Smart Offline Engine',
+      fallbackReason:
+        this.lastGeminiError ||
+        (!key
+          ? 'Chưa cấu hình biến môi trường GEMINI_API_KEY trên máy chủ Backend (Render hoặc tệp .env).'
+          : 'Không thể kết nối Google Gemini sau khi thử qua các model dự phòng.'),
       title: `${input.topic} – Bài luyện dịch thực tế (${input.level})`,
       topic: input.topic.trim(),
       level: input.level,
