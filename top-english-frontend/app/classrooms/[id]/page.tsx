@@ -80,7 +80,7 @@ interface AssignmentItem {
   _id: string;
   title: string;
   description: string;
-  type: "quiz" | "vocabulary" | "grammar" | "custom";
+  type: "quiz" | "vocabulary" | "grammar" | "translation" | "custom";
   targetId?: string;
   targetTitle?: string;
   dueDate: string;
@@ -163,7 +163,7 @@ function ClassroomDetailContent() {
   const [asgForm, setAsgForm] = useState({
     title: "",
     description: "",
-    type: "quiz" as "quiz" | "vocabulary" | "grammar" | "custom",
+    type: "quiz" as "quiz" | "vocabulary" | "grammar" | "translation" | "custom",
     dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 16),
     maxScore: 100,
   });
@@ -599,6 +599,8 @@ function ClassroomDetailContent() {
                             ? "Từ vựng Flashcard"
                             : asg.type === "grammar"
                             ? "Ngữ pháp"
+                            : asg.type === "translation"
+                            ? "Luyện dịch câu"
                             : "Tự luận"}
                         </span>
 
@@ -687,13 +689,16 @@ function ClassroomDetailContent() {
                         {asg.targetId &&
                           (asg.type === "grammar" ||
                             asg.type === "vocabulary" ||
-                            asg.type === "quiz") && (
+                            asg.type === "quiz" ||
+                            asg.type === "translation") && (
                             <Link
                               href={
                                 asg.type === "grammar"
                                   ? `/grammar/${asg.targetId}`
                                   : asg.type === "vocabulary"
                                   ? `/topics/${asg.targetId}`
+                                  : asg.type === "translation"
+                                  ? `/translations/${asg.targetId}`
                                   : `/quizzes/${asg.targetId}`
                               }
                               className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs inline-flex items-center gap-1 transition min-h-[36px]"
@@ -1032,6 +1037,7 @@ function ClassroomDetailContent() {
                     <option value="quiz">Trắc nghiệm Quiz</option>
                     <option value="vocabulary">Từ vựng Flashcard</option>
                     <option value="grammar">Bài học Ngữ pháp</option>
+                    <option value="translation">Bài Luyện dịch câu</option>
                     <option value="custom">Tự luận / Tự chọn</option>
                   </select>
                 </div>

@@ -15,6 +15,7 @@ import {
   Flame,
   Globe2,
   GraduationCap,
+  Languages,
   LogOut,
   Shield,
   Trophy,
@@ -99,6 +100,16 @@ export default function Navbar() {
               }`}
             >
               <GraduationCap className="size-4" /> Ngữ pháp
+            </Link>
+            <Link
+              href="/translations"
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition ${
+                pathname.startsWith("/translations")
+                  ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 font-semibold"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              <Languages className="size-4" /> Luyện dịch
             </Link>
             <Link
               href="/quizzes"

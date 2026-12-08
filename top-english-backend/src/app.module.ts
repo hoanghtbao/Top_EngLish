@@ -26,6 +26,7 @@ import { GamificationModule } from './gamification/gamification.module';
 import { LiveGameModule } from './live-game/live-game.module';
 import { AdminModule } from './admin/admin.module';
 import { UploadsModule } from './uploads/uploads.module';
+import { TranslationsModule } from './translations/translations.module';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -95,6 +96,9 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
     // 17. Module lưu & phục vụ tệp ảnh bền vững qua MongoDB GridFS
     UploadsModule,
+
+    // 18. Module Luyện dịch câu / đoạn văn theo chủ đề tích hợp AI
+    TranslationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

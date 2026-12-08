@@ -15,6 +15,7 @@ export enum AssignmentType {
   QUIZ = 'quiz',
   VOCABULARY = 'vocabulary',
   GRAMMAR = 'grammar',
+  TRANSLATION = 'translation',
   CUSTOM = 'custom',
 }
 

@@ -83,6 +83,58 @@ export interface GenerateVocabJsonResponse {
   jsonText: string;
 }
 
+export interface TranslationEvaluationInput {
+  viSentence: string;
+  sampleAnswer: string;
+  acceptedVariants?: string[];
+  userAnswer: string;
+  level?: string;
+}
+
+export interface TranslationEvaluationResponse {
+  verdict: 'correct_alternative' | 'almost' | 'incorrect';
+  score: number;
+  feedback: string;
+  correctedSuggestion: string;
+  naturalAlternative: string;
+  provider: string;
+}
+
+export interface TranslationDraftInput {
+  topic: string;
+  context?: string;
+  level: string;
+  mode: 'sentences' | 'paragraph';
+  sentenceCount: number;
+}
+
+export interface TranslationDraftResponse {
+  provider: string;
+  title: string;
+  topic: string;
+  level: string;
+  mode: 'sentences' | 'paragraph';
+  description: string;
+  formulas: Array<{
+    pattern: string;
+    meaning: string;
+    example: string;
+    note?: string;
+  }>;
+  keyVocabs: Array<{
+    word: string;
+    phonetic?: string;
+    meaning: string;
+  }>;
+  sentences: Array<{
+    vi: string;
+    enSample: string;
+    acceptedVariants: string[];
+    hints: string[];
+    grammarNote?: string;
+  }>;
+}
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -1493,5 +1545,294 @@ Return ONLY a valid JSON object:
     if (lower.includes('reported') || lower.includes('tường thuật')) return 'Reported Speech';
     if (lower.includes('tense') || lower.includes('thì')) return 'Tenses';
     return 'Grammar Structures';
+  }
+
+  /**
+   * 8. Chấm điểm ngữ nghĩa câu dịch Việt -> Anh bằng Gemini AI (Tầng 2 khi câu không khớp nguyên văn)
+   * @param input Thông tin câu gốc tiếng Việt, đáp án mẫu và câu dịch của học viên
+   * @returns Đánh giá ngữ nghĩa, điểm số (0-100) và gợi ý sửa tự nhiên
+   */
+  async evaluateTranslation(
+    input: TranslationEvaluationInput,
+  ): Promise<TranslationEvaluationResponse | null> {
+    const key = this.getApiKey();
+    if (!key) return null;
+
+    const variantsText =
+      input.acceptedVariants && input.acceptedVariants.length > 0
+        ? input.acceptedVariants.join(' | ')
+        : 'Không có';
+
+    const prompt = `Bạn là giáo viên tiếng Anh chấm bài luyện dịch Việt -> Anh cho học viên TopEnglish (trình độ mục tiêu: ${input.level || 'A2-B1'}).
+- Câu gốc tiếng Việt: "${input.viSentence}"
+- Đáp án tiếng Anh mẫu của giáo viên: "${input.sampleAnswer}"
+- Các biến thể tham khảo: "${variantsText}"
+- Câu học viên gõ: "${input.userAnswer}"
+
+Quy tắc chấm:
+1. Nếu học viên dịch ĐÚNG Ý, đúng ngữ pháp và tự nhiên (dù dùng từ đồng nghĩa hoặc cấu trúc khác đáp án mẫu) => verdict = "correct_alternative", score từ 85 đến 100.
+2. Nếu học viên dịch ĐÚNG Ý CHÍNH nhưng mắc 1-2 lỗi nhỏ về thì, mạo từ, giới từ, chính tả hoặc hơi gượng => verdict = "almost", score từ 60 đến 84.
+3. Nếu học viên dịch SAI NGHĨA, thiếu ý quan trọng hoặc sai ngữ pháp nặng => verdict = "incorrect", score từ 0 đến 59.
+
+Trả về DUY NHẤT một JSON hợp lệ:
+{
+  "verdict": "correct_alternative" | "almost" | "incorrect",
+  "score": 0_den_100,
+  "feedback": "Nhận xét ngắn gọn, thân thiện bằng tiếng Việt (chỉ rõ điểm đúng hoặc lỗi cần sửa)",
+  "correctedSuggestion": "Câu tiếng Anh đã sửa dựa sát trên câu của học viên",
+  "naturalAlternative": "Một cách diễn đạt tự nhiên bản xứ tham khảo"
+}`;
+
+    const geminiResult = await this.callGemini(prompt, true);
+    if (
+      geminiResult &&
+      typeof geminiResult.verdict === 'string' &&
+      ['correct_alternative', 'almost', 'incorrect'].includes(geminiResult.verdict)
+    ) {
+      const rawScore = Number(geminiResult.score);
+      const boundedScore = Number.isFinite(rawScore)
+        ? Math.max(0, Math.min(100, Math.round(rawScore)))
+        : geminiResult.verdict === 'correct_alternative'
+          ? 92
+          : geminiResult.verdict === 'almost'
+            ? 72
+            : 35;
+
+      return {
+        verdict: geminiResult.verdict as 'correct_alternative' | 'almost' | 'incorrect',
+        score: boundedScore,
+        feedback: String(geminiResult.feedback || '').trim(),
+        correctedSuggestion: String(
+          geminiResult.correctedSuggestion || input.sampleAnswer,
+        ).trim(),
+        naturalAlternative: String(
+          geminiResult.naturalAlternative || input.sampleAnswer,
+        ).trim(),
+        provider: 'Google Gemini 2.5 Flash',
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * 9. AI tự động tạo nháp bài luyện dịch theo chủ đề cho Giáo viên / Admin
+   * @param input Chủ đề, bối cảnh, trình độ CEFR, chế độ câu rời/đoạn văn và số câu
+   * @returns Bản nháp đầy đủ công thức, từ khóa và danh sách câu dịch Việt-Anh
+   */
+  async generateTranslationDraft(
+    input: TranslationDraftInput,
+  ): Promise<TranslationDraftResponse> {
+    const count = Math.max(3, Math.min(12, input.sentenceCount || 6));
+    const key = this.getApiKey();
+
+    if (key) {
+      const modeDesc =
+        input.mode === 'paragraph'
+          ? 'một ĐOẠN VĂN hoàn chỉnh, mạch lạc được tách thành các câu liên kết chặt chẽ với nhau'
+          : 'các CÂU ĐƠN thực tế theo cùng một chủ đề, độ khó tăng dần';
+
+      const prompt = `Bạn là chuyên gia biên soạn giáo trình tiếng Anh TopEnglish. Hãy tạo 1 bài luyện dịch Việt -> Anh hoàn chỉnh:
+- Chủ đề: "${input.topic}"
+- Ngữ cảnh bổ sung: "${input.context || 'Giao tiếp và ứng dụng thực tế'}"
+- Trình độ CEFR: "${input.level}"
+- Dạng bài: ${modeDesc}
+- Số lượng câu bắt buộc: ${count} câu.
+
+Yêu cầu trả về DUY NHẤT JSON hợp lệ có cấu trúc:
+{
+  "title": "Tiêu đề bài dịch hấp dẫn bằng tiếng Việt (kèm tên chủ đề)",
+  "description": "Mô tả ngắn 1-2 câu về mục tiêu bài dịch",
+  "formulas": [
+    {
+      "pattern": "Công thức / mẫu câu tiếng Anh",
+      "meaning": "Nghĩa tiếng Việt của mẫu câu",
+      "example": "1 câu ví dụ tiếng Anh minh họa",
+      "note": "Lưu ý cách dùng ngắn"
+    }
+  ],
+  "keyVocabs": [
+    {
+      "word": "từ hoặc cụm từ tiếng Anh trọng tâm",
+      "phonetic": "phiên âm IPA",
+      "meaning": "nghĩa tiếng Việt ngắn gọn"
+    }
+  ],
+  "sentences": [
+    {
+      "vi": "Câu tiếng Việt tự nhiên cần dịch",
+      "enSample": "Câu tiếng Anh mẫu chuẩn xác",
+      "acceptedVariants": ["1 cách dịch tiếng Anh tương đương tự nhiên khác"],
+      "hints": ["cụm tiếng Việt = cụm tiếng Anh gợi ý 1", "từ khóa gợi ý 2"],
+      "grammarNote": "Ghi chú ngắn về công thức hoặc điểm ngữ pháp áp dụng"
+    }
+  ]
+}
+Lưu ý: tạo 3-4 formulas, 5-7 keyVocabs và đúng ${count} sentences.`;
+
+      const geminiResult = await this.callGemini(prompt, true);
+      if (
+        geminiResult &&
+        Array.isArray(geminiResult.sentences) &&
+        geminiResult.sentences.length > 0
+      ) {
+        return {
+          provider: 'Google Gemini 2.5 Flash',
+          title: String(geminiResult.title || `${input.topic} – Luyện dịch (${input.level})`).trim(),
+          topic: input.topic.trim(),
+          level: input.level,
+          mode: input.mode,
+          description: String(
+            geminiResult.description ||
+              `Luyện dịch chủ đề ${input.topic} trình độ ${input.level} kèm công thức và từ khóa gợi ý.`,
+          ).trim(),
+          formulas: Array.isArray(geminiResult.formulas)
+            ? geminiResult.formulas
+                .filter((f: { pattern?: string; meaning?: string }) => f?.pattern && f?.meaning)
+                .map(
+                  (f: {
+                    pattern: string;
+                    meaning: string;
+                    example?: string;
+                    note?: string;
+                  }) => ({
+                    pattern: String(f.pattern).trim(),
+                    meaning: String(f.meaning).trim(),
+                    example: String(f.example || f.pattern).trim(),
+                    note: String(f.note || '').trim(),
+                  }),
+                )
+            : [],
+          keyVocabs: Array.isArray(geminiResult.keyVocabs)
+            ? geminiResult.keyVocabs
+                .filter((v: { word?: string; meaning?: string }) => v?.word && v?.meaning)
+                .map(
+                  (v: { word: string; phonetic?: string; meaning: string }) => ({
+                    word: String(v.word).trim(),
+                    phonetic: String(v.phonetic || '').trim(),
+                    meaning: String(v.meaning).trim(),
+                  }),
+                )
+            : [],
+          sentences: geminiResult.sentences
+            .slice(0, count)
+            .filter((s: { vi?: string; enSample?: string }) => s?.vi && s?.enSample)
+            .map(
+              (s: {
+                vi: string;
+                enSample: string;
+                acceptedVariants?: string[];
+                hints?: string[];
+                grammarNote?: string;
+              }) => ({
+                vi: String(s.vi).trim(),
+                enSample: String(s.enSample).trim(),
+                acceptedVariants: Array.isArray(s.acceptedVariants)
+                  ? s.acceptedVariants.map((x) => String(x).trim()).filter(Boolean)
+                  : [],
+                hints: Array.isArray(s.hints)
+                  ? s.hints.map((x) => String(x).trim()).filter(Boolean)
+                  : [],
+                grammarNote: String(s.grammarNote || '').trim(),
+              }),
+            ),
+        };
+      }
+    }
+
+    // Smart Offline Fallback khi chưa có GEMINI_API_KEY hoặc API tạm bận
+    const fallbackSentences = [
+      {
+        vi: 'Tôi muốn đặt một cuộc họp với nhóm vào sáng mai.',
+        enSample: 'I would like to schedule a meeting with the team tomorrow morning.',
+        acceptedVariants: [
+          'I want to schedule a meeting with the team tomorrow morning.',
+          'I would like to set up a meeting with the team tomorrow morning.',
+        ],
+        hints: ['đặt lịch họp = schedule a meeting', 'sáng mai = tomorrow morning'],
+        grammarNote: 'Dùng "I would like to + V" để diễn đạt mong muốn lịch sự.',
+      },
+      {
+        vi: 'Bạn có thể vui lòng gửi báo cáo cho tôi trước 5 giờ chiều được không?',
+        enSample: 'Could you please send me the report before 5 PM?',
+        acceptedVariants: [
+          'Could you please send the report to me before 5 PM?',
+          'Can you send me the report before 5 PM?',
+        ],
+        hints: ['gửi báo cáo = send the report', 'trước 5 giờ chiều = before 5 PM'],
+        grammarNote: 'Cấu trúc nhờ vả lịch sự: Could you please + V(bare)...?',
+      },
+      {
+        vi: 'Chúng tôi đang chuẩn bị bài thuyết trình cho khách hàng mới.',
+        enSample: 'We are preparing a presentation for the new client.',
+        acceptedVariants: ['We are preparing the presentation for our new client.'],
+        hints: ['chuẩn bị = prepare', 'bài thuyết trình = presentation', 'khách hàng = client'],
+        grammarNote: 'Thì Hiện tại tiếp diễn: S + am/is/are + V-ing.',
+      },
+      {
+        vi: 'Cô ấy chịu trách nhiệm quản lý tiến độ của dự án này.',
+        enSample: 'She is responsible for managing the progress of this project.',
+        acceptedVariants: ['She is in charge of managing the progress of this project.'],
+        hints: ['chịu trách nhiệm = be responsible for', 'tiến độ = progress'],
+        grammarNote: 'Cấu trúc: S + be responsible for + V-ing.',
+      },
+      {
+        vi: 'Vui lòng cho tôi biết nếu bạn cần thêm thông tin.',
+        enSample: 'Please let me know if you need more information.',
+        acceptedVariants: [
+          'Please let me know if you need any further information.',
+          'Let me know if you need more information.',
+        ],
+        hints: ['cho tôi biết = let me know', 'thêm thông tin = more information'],
+        grammarNote: 'Lưu ý "information" là danh từ không đếm được (không thêm -s).',
+      },
+      {
+        vi: 'Cảm ơn bạn đã hỗ trợ tôi hoàn thành công việc đúng hạn.',
+        enSample: 'Thank you for helping me finish the work on time.',
+        acceptedVariants: [
+          'Thank you for helping me complete the task on time.',
+          'Thanks for helping me finish the work on time.',
+        ],
+        hints: ['cảm ơn vì = thank you for + V-ing', 'đúng hạn = on time'],
+        grammarNote: 'Sau giới từ "for" dùng động từ dạng V-ing.',
+      },
+    ];
+
+    return {
+      provider: 'Smart Offline Engine',
+      title: `${input.topic} – Bài luyện dịch thực tế (${input.level})`,
+      topic: input.topic.trim(),
+      level: input.level,
+      mode: input.mode,
+      description: `Luyện dịch chủ đề "${input.topic}" trình độ ${input.level} với các mẫu câu thông dụng và gợi ý từ khóa.`,
+      formulas: [
+        {
+          pattern: 'I would like to + V(bare) + ...',
+          meaning: 'Tôi muốn ... (trang trọng, lịch sự)',
+          example: 'I would like to schedule a meeting tomorrow.',
+          note: 'Lịch sự hơn "I want to" trong email và công việc.',
+        },
+        {
+          pattern: 'Could you please + V(bare) + ...?',
+          meaning: 'Bạn có thể vui lòng ... được không?',
+          example: 'Could you please send me the report?',
+          note: 'Mẫu câu nhờ vả phổ biến nhất nơi công sở.',
+        },
+        {
+          pattern: 'S + be responsible for + V-ing / Noun',
+          meaning: 'Ai đó chịu trách nhiệm về việc gì',
+          example: 'She is responsible for managing the project.',
+          note: 'Sau giới từ "for" luôn dùng V-ing hoặc danh từ.',
+        },
+      ],
+      keyVocabs: [
+        { word: 'schedule a meeting', phonetic: '/ˈskedʒ.uːl ə ˈmiː.tɪŋ/', meaning: 'đặt lịch họp' },
+        { word: 'report', phonetic: '/rɪˈpɔːrt/', meaning: 'báo cáo' },
+        { word: 'presentation', phonetic: '/ˌprez.ənˈteɪ.ʃən/', meaning: 'bài thuyết trình' },
+        { word: 'client', phonetic: '/ˈklaɪ.ənt/', meaning: 'khách hàng' },
+        { word: 'on time', phonetic: '/ɒn taɪm/', meaning: 'đúng hạn, đúng giờ' },
+      ],
+      sentences: fallbackSentences.slice(0, Math.min(count, fallbackSentences.length)),
+    };
   }
 }

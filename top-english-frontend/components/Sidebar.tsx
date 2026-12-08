@@ -17,6 +17,7 @@ import {
   Code2,
   Globe2,
   GraduationCap,
+  Languages,
   LayoutDashboard,
   Mountain,
   PanelLeftClose,
@@ -74,6 +75,13 @@ export default function Sidebar() {
       label: "Ngữ pháp Chuyên sâu",
       href: "/grammar",
       icon: GraduationCap,
+    },
+    {
+      label: "Luyện Dịch Câu",
+      href: "/translations",
+      icon: Languages,
+      badge: "Mới",
+      badgeColor: "bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border-teal-300 dark:border-teal-800",
     },
     {
       label: "Luyện thi Quiz",
