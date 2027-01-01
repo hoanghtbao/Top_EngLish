@@ -44,6 +44,7 @@ import {
   SubmissionStatus,
 } from '../classrooms/schemas/submission.schema';
 import { AiService, TranslationDraftResponse } from '../ai/ai.service';
+import { IELTS_SHORT_VACATIONS_LESSON } from './data/ielts-short-vacations.seed';
 
 export interface WordDiffToken {
   word: string;
@@ -154,17 +155,16 @@ export class TranslationsService implements OnModuleInit {
   ) {}
 
   /**
-   * Tự động khởi tạo bộ bài luyện dịch mẫu theo chủ đề Office & Daily Life nếu collection trống
+   * Tự động khởi tạo bộ bài luyện dịch mẫu theo chủ đề Office, Daily Life & IELTS nếu chưa có
    */
   async onModuleInit(): Promise<void> {
-    const count = await this.lessonModel.countDocuments();
-    if (count > 0) return;
-
     const creator =
       (await this.userModel.findOne({ role: Role.ADMIN })) ||
       (await this.userModel.findOne({ role: Role.TEACHER }));
 
-    const sampleLessons: Partial<TranslationLesson>[] = [
+    const count = await this.lessonModel.countDocuments();
+    if (count === 0) {
+      const sampleLessons: Partial<TranslationLesson>[] = [
       {
         title: 'Office – Giao tiếp & Trao đổi Công việc Hàng ngày',
         slug: 'office-daily-workplace-communication',
@@ -445,10 +445,27 @@ export class TranslationsService implements OnModuleInit {
       },
     ];
 
-    await this.lessonModel.insertMany(sampleLessons);
-    this.logger.log(
-      `🌱 Đã tự động khởi tạo ${sampleLessons.length} bài Luyện dịch câu mẫu (Office & Daily Life)`,
-    );
+      await this.lessonModel.insertMany(sampleLessons);
+      this.logger.log(
+        `🌱 Đã tự động khởi tạo ${sampleLessons.length} bài Luyện dịch câu mẫu (Office & Daily Life)`,
+      );
+    }
+
+    // Đảm bảo bài luận đoạn văn IELTS (18 câu song song Đơn giản + Nâng cao) luôn tồn tại theo slug
+    const hasIeltsEssay = await this.lessonModel.exists({
+      slug: IELTS_SHORT_VACATIONS_LESSON.slug,
+    });
+    if (!hasIeltsEssay) {
+      const last = await this.lessonModel.findOne().sort({ order: -1 }).select('order').lean();
+      await this.lessonModel.create({
+        ...IELTS_SHORT_VACATIONS_LESSON,
+        order: (last?.order || 0) + 1,
+        createdBy: creator?._id,
+      });
+      this.logger.log(
+        `🌱 Đã tự động thêm bài luyện dịch đoạn văn "${IELTS_SHORT_VACATIONS_LESSON.title}" (18 câu)`,
+      );
+    }
   }
 
   private generateSlug(text: string): string {
