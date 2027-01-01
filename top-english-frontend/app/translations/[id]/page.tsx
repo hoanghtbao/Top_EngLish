@@ -346,6 +346,14 @@ function TranslationPracticeContent() {
     [peekedWords],
   );
 
+  const assembledEnglishParagraph = useMemo(() => {
+    if (!lesson) return "";
+    return lesson.sentences
+      .map((_, idx) => passedAnswers[String(idx)] || "")
+      .filter(Boolean)
+      .join(" ");
+  }, [lesson, passedAnswers]);
+
   const handleInsertNextWord = () => {
     if (!level2Hint.nextWord) return;
     playClickSound();
@@ -473,14 +481,6 @@ function TranslationPracticeContent() {
   const completedCount = completedIndices.length;
   const progressPct =
     totalSentences > 0 ? Math.min(100, Math.round((completedCount / totalSentences) * 100)) : 0;
-
-  const assembledEnglishParagraph = useMemo(() => {
-    if (!lesson) return "";
-    return lesson.sentences
-      .map((_, idx) => passedAnswers[String(idx)] || "")
-      .filter(Boolean)
-      .join(" ");
-  }, [lesson, passedAnswers]);
 
   return (
     <AppLayout>
