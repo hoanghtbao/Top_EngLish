@@ -474,9 +474,23 @@ function TranslationPracticeContent() {
   const progressPct =
     totalSentences > 0 ? Math.min(100, Math.round((completedCount / totalSentences) * 100)) : 0;
 
+  const assembledEnglishParagraph = useMemo(() => {
+    if (!lesson) return "";
+    return lesson.sentences
+      .map((_, idx) => passedAnswers[String(idx)] || "")
+      .filter(Boolean)
+      .join(" ");
+  }, [lesson, passedAnswers]);
+
   return (
     <AppLayout>
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5">
+      <div
+        className={`${
+          lesson.mode === "paragraph" && phase === "practice"
+            ? "max-w-6xl"
+            : "max-w-4xl"
+        } mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5 transition-all duration-200`}
+      >
         {/* Top Navigation & Title */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
@@ -774,56 +788,138 @@ function TranslationPracticeContent() {
               </div>
             )}
 
-            {/* Paragraph Context Card (hiển thị cả đoạn văn nếu mode === 'paragraph') */}
-            {lesson.mode === "paragraph" && (
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 flex flex-col gap-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
-                  <AlignLeft className="size-3.5 text-emerald-600" />
-                  <span>Ngữ cảnh cả đoạn văn (đang dịch câu #{currentIdx + 1})</span>
-                </div>
-                <p className="text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  {lesson.sentences.map((s, idx) => (
-                    <span
-                      key={idx}
-                      onClick={() => goToSentence(idx)}
-                      className={`cursor-pointer rounded px-1 py-0.5 transition ${
-                        idx === currentIdx
-                          ? "bg-emerald-200/80 dark:bg-emerald-900/70 text-slate-950 dark:text-white font-bold"
-                          : completedIndices.includes(idx)
-                            ? "text-emerald-700 dark:text-emerald-400"
-                            : "opacity-75 hover:opacity-100"
-                      }`}
-                    >
-                      {s.vi}{" "}
-                    </span>
-                  ))}
-                </p>
-
-                {Object.keys(passedAnswers).length > 0 && (
-                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                    <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mb-1">
-                      Bản dịch tiếng Anh của bạn đang ghép dần:
+            {/* Bố cục song song Trái (Đoạn cần dịch) – Phải (Khu vực viết dịch) khi ở chế độ Đoạn văn */}
+            <div
+              className={
+                lesson.mode === "paragraph"
+                  ? "grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+                  : "flex flex-col gap-4"
+              }
+            >
+              {/* CỘT TRÁI: Đoạn văn cần dịch & Bản ghép kết quả (chỉ hiện ở chế độ Đoạn văn) */}
+              {lesson.mode === "paragraph" && (
+                <div className="lg:col-span-5 lg:sticky lg:top-20 p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <div className="size-8 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0">
+                        <AlignLeft className="size-4" />
+                      </div>
+                      <div>
+                        <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                          Đoạn văn cần dịch
+                        </h2>
+                        <p className="text-[11px] text-slate-500">
+                          Bấm trực tiếp vào từng câu để chuyển nhanh
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-xs sm:text-sm leading-relaxed text-slate-800 dark:text-slate-100 font-medium">
-                      {lesson.sentences.map((_, idx) =>
-                        passedAnswers[String(idx)] ? (
-                          <span key={idx} className="text-emerald-800 dark:text-emerald-300">
-                            {passedAnswers[String(idx)]}{" "}
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold shrink-0">
+                      Câu {currentIdx + 1}/{totalSentences}
+                    </span>
+                  </div>
+
+                  {/* Đoạn tiếng Việt đầy đủ (highlight câu đang dịch) */}
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
+                    <p className="text-xs sm:text-sm leading-7 text-slate-700 dark:text-slate-200">
+                      {lesson.sentences.map((s, idx) => {
+                        const isCurrent = idx === currentIdx;
+                        const isDone = completedIndices.includes(idx);
+                        return (
+                          <span
+                            key={idx}
+                            onClick={() => goToSentence(idx)}
+                            title={`Chuyển tới câu ${idx + 1}`}
+                            className={`cursor-pointer rounded-md px-1.5 py-0.5 transition inline ${
+                              isCurrent
+                                ? "bg-emerald-200/90 dark:bg-emerald-800/80 text-slate-950 dark:text-white font-extrabold ring-1 ring-emerald-500/40"
+                                : isDone
+                                  ? "text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/60"
+                            }`}
+                          >
+                            <span className="text-[10px] font-black opacity-70 mr-1">
+                              [{idx + 1}]
+                            </span>
+                            {s.vi}{" "}
                           </span>
-                        ) : (
-                          <span key={idx} className="text-slate-400 italic">
-                            [Câu {idx + 1}...]{" "}
-                          </span>
-                        ),
-                      )}
+                        );
+                      })}
                     </p>
                   </div>
-                )}
-              </div>
-            )}
 
-            {/* Main Practice Card */}
-            <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col gap-4">
+                  {/* Bản dịch tiếng Anh ghép liền mạch */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                        Bản dịch tiếng Anh của bạn
+                      </span>
+                      {assembledEnglishParagraph && (
+                        <button
+                          type="button"
+                          onClick={() => speakText(assembledEnglishParagraph)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                          title="Nghe phần đoạn văn đã dịch"
+                        >
+                          <Volume2 className="size-3.5" /> Nghe đoạn đã dịch
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/50 min-h-[84px]">
+                      <p className="text-xs sm:text-sm leading-7 text-slate-800 dark:text-slate-100 font-medium">
+                        {lesson.sentences.map((_, idx) => {
+                          const passed = passedAnswers[String(idx)];
+                          if (passed) {
+                            return (
+                              <span
+                                key={idx}
+                                onClick={() => goToSentence(idx)}
+                                className={`cursor-pointer rounded px-1 transition ${
+                                  idx === currentIdx
+                                    ? "bg-emerald-200/70 dark:bg-emerald-800/60 font-bold"
+                                    : "text-emerald-800 dark:text-emerald-300"
+                                }`}
+                              >
+                                {passed}{" "}
+                              </span>
+                            );
+                          }
+                          if (idx === currentIdx && userInput.trim()) {
+                            return (
+                              <span
+                                key={idx}
+                                className="text-teal-700 dark:text-teal-300 italic underline decoration-dashed underline-offset-4"
+                              >
+                                {userInput.trim()}{" "}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span
+                              key={idx}
+                              onClick={() => goToSentence(idx)}
+                              className={`cursor-pointer italic ${
+                                idx === currentIdx
+                                  ? "text-emerald-600 dark:text-emerald-400 font-bold"
+                                  : "text-slate-400"
+                              }`}
+                            >
+                              [Câu {idx + 1}...]{" "}
+                            </span>
+                          );
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* CỘT PHẢI: Khu vực viết & kiểm tra câu dịch */}
+              <div
+                className={`${
+                  lesson.mode === "paragraph" ? "lg:col-span-7" : ""
+                } p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col gap-4`}
+              >
               {/* Vietnamese Prompt */}
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1256,6 +1352,7 @@ function TranslationPracticeContent() {
                   )}
                 </div>
               )}
+              </div>
             </div>
           </div>
         )}
