@@ -6,8 +6,11 @@
 
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlignLeft,
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -15,7 +18,9 @@ import {
   Languages,
   Loader2,
   Plus,
+  RefreshCw,
   Save,
+  Scissors,
   Sparkles,
   Trash2,
   X,
@@ -48,6 +53,45 @@ interface TranslationEditorModalProps {
 const LEVELS: EnglishLevelCode[] = ["A1", "A2", "B1", "B2", "C1", "C2"];
 const PRESET_TOPICS = ["Office", "Daily Life", "Travel", "IT & Tech", "Interview", "IELTS"];
 
+/**
+ * Tách một đoạn văn liền mạch (Tiếng Việt hoặc Tiếng Anh) thành từng câu theo dấu câu và xuống dòng,
+ * đồng thời bảo vệ các chữ viết tắt phổ biến (Mr., Dr., e.g., a.m., số thập phân, dấu ba chấm...)
+ */
+function splitParagraphIntoSentences(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  const dotToken = "__TOPENG_DOT__";
+  const ellipsisToken = "__TOPENG_ELLIPSIS__";
+
+  const protectedText = trimmed
+    .replace(/\.\.\./g, ellipsisToken)
+    .replace(
+      /\b(Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|No|vs|etc|e\.g|i\.e|a\.m|p\.m)\./gi,
+      (match) => match.replace(/\./g, dotToken),
+    )
+    .replace(/(\d)\.(\d)/g, `$1${dotToken}$2`);
+
+  const chunks: string[] = [];
+  const paragraphs = protectedText.split(/\r?\n+/).map((p) => p.trim()).filter(Boolean);
+
+  for (const para of paragraphs) {
+    const parts = para.match(/[^.!?]+(?:[.!?]+["”’')\]]*|$)/g) || [para];
+    for (const part of parts) {
+      const restored = part
+        .replace(new RegExp(dotToken, "g"), ".")
+        .replace(new RegExp(ellipsisToken, "g"), "...")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (restored) {
+        chunks.push(restored);
+      }
+    }
+  }
+
+  return chunks;
+}
+
 export function TranslationEditorModal({
   isOpen,
   onClose,
@@ -75,10 +119,30 @@ export function TranslationEditorModal({
   // Trạng thái thu gọn / mở rộng từng thẻ câu khi bài dài 15-30 câu
   const [collapsedMap, setCollapsedMap] = useState<Record<number, boolean>>({});
 
+  // Soạn thảo nhanh nguyên đoạn văn liền mạch (chế độ paragraph)
+  const [rawViParagraph, setRawViParagraph] = useState("");
+  const [rawEnParagraph, setRawEnParagraph] = useState("");
+  const [showParagraphComposer, setShowParagraphComposer] = useState(true);
+  const [splitFeedbackMsg, setSplitFeedbackMsg] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [aiInfoMsg, setAiInfoMsg] = useState<string | null>(null);
   const [aiIsFallback, setAiIsFallback] = useState(false);
+
+  const parsedViPreview = useMemo(
+    () => splitParagraphIntoSentences(rawViParagraph),
+    [rawViParagraph],
+  );
+  const parsedEnPreview = useMemo(
+    () => splitParagraphIntoSentences(rawEnParagraph),
+    [rawEnParagraph],
+  );
+
+  const hasFilledSentences = useMemo(
+    () => sentences.some((s) => s.vi.trim().length > 0 || s.enSample.trim().length > 0),
+    [sentences],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -87,6 +151,7 @@ export function TranslationEditorModal({
     setAiInfoMsg(null);
     setAiIsFallback(false);
     setCollapsedMap({});
+    setSplitFeedbackMsg(null);
 
     if (initialLesson) {
       setTitle(initialLesson.title || "");
@@ -97,15 +162,17 @@ export function TranslationEditorModal({
       setDescription(initialLesson.description || "");
       setFormulas(initialLesson.formulas || []);
       setKeyVocabs(initialLesson.keyVocabs || []);
-      setSentences(
-        (initialLesson.sentences || []).map((s) => ({
-          vi: s.vi,
-          enSample: s.enSample,
-          acceptedVariantsText: (s.acceptedVariants || []).join("\n"),
-          hintsText: (s.hints || []).join(", "),
-          grammarNote: s.grammarNote || "",
-        })),
-      );
+      const mappedSentences = (initialLesson.sentences || []).map((s) => ({
+        vi: s.vi,
+        enSample: s.enSample,
+        acceptedVariantsText: (s.acceptedVariants || []).join("\n"),
+        hintsText: (s.hints || []).join(", "),
+        grammarNote: s.grammarNote || "",
+      }));
+      setSentences(mappedSentences);
+      setRawViParagraph(mappedSentences.map((s) => s.vi.trim()).filter(Boolean).join(" "));
+      setRawEnParagraph(mappedSentences.map((s) => s.enSample.trim()).filter(Boolean).join(" "));
+      setShowParagraphComposer(mappedSentences.length === 0);
     } else {
       setTitle("");
       setTopic("Office");
@@ -131,6 +198,9 @@ export function TranslationEditorModal({
           grammarNote: "",
         },
       ]);
+      setRawViParagraph("");
+      setRawEnParagraph("");
+      setShowParagraphComposer(true);
     }
   }, [isOpen, initialLesson]);
 
@@ -170,11 +240,17 @@ export function TranslationEditorModal({
           grammarNote: s.grammarNote || "",
         }));
         setSentences(generatedSentences);
-        // Nếu sinh > 8 câu, giữ mở 3 câu đầu và thu gọn các câu sau để dễ quan sát
-        if (generatedSentences.length > 8) {
+        setRawViParagraph(generatedSentences.map((s) => s.vi.trim()).filter(Boolean).join(" "));
+        setRawEnParagraph(
+          generatedSentences.map((s) => s.enSample.trim()).filter(Boolean).join(" "),
+        );
+        setShowParagraphComposer(false);
+        // Nếu sinh > 8 câu (hoặc đang ở chế độ đoạn văn > 4 câu), thu gọn bớt để dễ nhìn tổng quan
+        const collapseThreshold = mode === "paragraph" ? 4 : 8;
+        if (generatedSentences.length > collapseThreshold) {
           const initialCollapsed: Record<number, boolean> = {};
           generatedSentences.forEach((_, idx) => {
-            if (idx >= 3) initialCollapsed[idx] = true;
+            if (idx >= (mode === "paragraph" ? 1 : 3)) initialCollapsed[idx] = true;
           });
           setCollapsedMap(initialCollapsed);
         } else {
@@ -232,8 +308,12 @@ export function TranslationEditorModal({
         setSentences((prev) => {
           // Bỏ dòng trống mặc định ban đầu nếu chưa nhập gì
           const base = prev.filter((item) => item.vi.trim() || item.enSample.trim());
-          return [...base, ...added];
+          const merged = [...base, ...added];
+          setRawViParagraph(merged.map((s) => s.vi.trim()).filter(Boolean).join(" "));
+          setRawEnParagraph(merged.map((s) => s.enSample.trim()).filter(Boolean).join(" "));
+          return merged;
         });
+        setShowParagraphComposer(false);
         const isOfflineFallback = res.data.provider.toLowerCase().includes("offline");
         setAiIsFallback(isOfflineFallback);
         setAiInfoMsg(
@@ -261,6 +341,108 @@ export function TranslationEditorModal({
       });
     }
     setCollapsedMap(next);
+  };
+
+  /**
+   * Tách đoạn văn liền mạch (Tiếng Việt + Tiếng Anh mẫu) thành các câu nối tiếp nhau trong đoạn
+   */
+  const handleSplitParagraph = (appendMode: boolean) => {
+    setErrorMsg(null);
+    setSplitFeedbackMsg(null);
+
+    if (parsedViPreview.length === 0 && parsedEnPreview.length === 0) {
+      setErrorMsg("Vui lòng nhập hoặc dán đoạn văn tiếng Việt (và tiếng Anh nếu có) trước khi tách.");
+      return;
+    }
+
+    const total = Math.max(parsedViPreview.length, parsedEnPreview.length);
+    const existingByVi = new Map<string, EditableSentence>();
+    sentences.forEach((s) => {
+      if (s.vi.trim()) existingByVi.set(s.vi.trim().toLowerCase(), s);
+    });
+
+    const newItems: EditableSentence[] = Array.from({ length: total }, (_, idx) => {
+      const vi = parsedViPreview[idx] || "";
+      const enSample = parsedEnPreview[idx] || "";
+      const matchedPrev = vi ? existingByVi.get(vi.toLowerCase()) : undefined;
+      return {
+        vi,
+        enSample: enSample || matchedPrev?.enSample || "",
+        acceptedVariantsText: matchedPrev?.acceptedVariantsText || "",
+        hintsText: matchedPrev?.hintsText || "",
+        grammarNote: matchedPrev?.grammarNote || "",
+      };
+    });
+
+    setSentences((prev) => {
+      const base = appendMode
+        ? prev.filter((item) => item.vi.trim() || item.enSample.trim())
+        : [];
+      const nextList = [...base, ...newItems];
+      // Nếu tổng số câu > 3, giữ mở câu đầu tiên cần điền tiếng Anh (hoặc câu đầu tiên) và thu gọn phần còn lại
+      if (nextList.length > 3) {
+        const firstMissingEn = nextList.findIndex((item) => !item.enSample.trim());
+        const keepOpenIdx = firstMissingEn >= 0 ? firstMissingEn : 0;
+        const nextCollapsed: Record<number, boolean> = {};
+        nextList.forEach((_, i) => {
+          if (i !== keepOpenIdx) nextCollapsed[i] = true;
+        });
+        setCollapsedMap(nextCollapsed);
+      } else {
+        setCollapsedMap({});
+      }
+      return nextList;
+    });
+
+    setShowParagraphComposer(false);
+    setSplitFeedbackMsg(
+      appendMode
+        ? `Đã nối thêm ${newItems.length} câu mới vào cuối đoạn văn!`
+        : `Đã tách thành ${newItems.length} câu liền mạch! Nhấn vào bất kỳ câu nào trên bản xem trước để chỉnh gợi ý hoặc đáp án.`,
+    );
+  };
+
+  /**
+   * Đổ ngược danh sách câu hiện có vào khung đoạn văn thô để chỉnh sửa nhanh như văn bản liền mạch
+   */
+  const handleSyncListToParagraph = () => {
+    setRawViParagraph(sentences.map((s) => s.vi.trim()).filter(Boolean).join(" "));
+    setRawEnParagraph(sentences.map((s) => s.enSample.trim()).filter(Boolean).join(" "));
+    setShowParagraphComposer(true);
+    setSplitFeedbackMsg("Đã nạp toàn bộ câu hiện tại vào khung đoạn văn liền mạch.");
+  };
+
+  /**
+   * Di chuyển vị trí câu lên/xuống để điều chỉnh mạch đoạn văn
+   */
+  const handleMoveSentence = (idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= sentences.length) return;
+    setSentences((prev) => {
+      const next = [...prev];
+      const temp = next[idx];
+      next[idx] = next[targetIdx];
+      next[targetIdx] = temp;
+      return next;
+    });
+    setCollapsedMap((prev) => {
+      const next = { ...prev };
+      const temp = next[idx];
+      next[idx] = next[targetIdx];
+      next[targetIdx] = temp;
+      return next;
+    });
+  };
+
+  /**
+   * Khi bấm 1 câu trên bản xem trước đoạn văn: mở ngay thẻ chi tiết câu đó và cuộn tới nơi
+   */
+  const handleJumpToSentence = (idx: number) => {
+    setCollapsedMap((prev) => ({ ...prev, [idx]: false }));
+    const el = document.getElementById(`translation-editor-sentence-${idx}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -401,6 +583,15 @@ export function TranslationEditorModal({
               className="flex-1 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-xs text-slate-800 dark:text-slate-100"
             />
             <select
+              value={mode}
+              onChange={(e) => setMode(e.target.value as TranslationMode)}
+              className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-xs font-bold text-slate-800 dark:text-slate-100"
+              title="Chế độ tạo bài (Từng câu rời hay Đoạn văn liền mạch)"
+            >
+              <option value="sentences">Từng câu</option>
+              <option value="paragraph">Đoạn văn</option>
+            </select>
+            <select
               value={aiCount}
               onChange={(e) => setAiCount(Number(e.target.value))}
               className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 text-xs font-bold text-slate-800 dark:text-slate-100"
@@ -476,7 +667,15 @@ export function TranslationEditorModal({
                 : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
-            <Languages className="size-3.5" /> 3. Danh sách câu dịch ({sentences.length})
+            {mode === "paragraph" ? (
+              <>
+                <AlignLeft className="size-3.5" /> 3. Đoạn văn liền mạch ({sentences.length} câu)
+              </>
+            ) : (
+              <>
+                <Languages className="size-3.5" /> 3. Danh sách câu dịch ({sentences.length})
+              </>
+            )}
           </button>
         </div>
 
@@ -804,11 +1003,206 @@ export function TranslationEditorModal({
 
           {activeTab === "sentences" && (
             <div className="flex flex-col gap-3">
+              {/* CHẾ ĐỘ ĐOẠN VĂN LIỀN MẠCH: Khung dán nguyên đoạn + Bản xem trước liền mạch */}
+              {mode === "paragraph" && (
+                <div className="flex flex-col gap-3">
+                  {/* Khung soạn / dán nguyên đoạn văn liền mạch */}
+                  <div className="rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 overflow-hidden">
+                    <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-emerald-100/50 dark:bg-emerald-950/40 border-b border-emerald-200/70 dark:border-emerald-900/50">
+                      <div className="flex items-center gap-2">
+                        <AlignLeft className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                          Soạn / Dán nguyên đoạn văn liền mạch
+                        </span>
+                        <span className="hidden sm:inline text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                          (Tự động tách theo dấu câu . ? ! hoặc xuống dòng)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {hasFilledSentences && (
+                          <button
+                            type="button"
+                            onClick={handleSyncListToParagraph}
+                            className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 inline-flex items-center gap-1 cursor-pointer"
+                            title="Gộp danh sách câu bên dưới thành đoạn văn liền mạch để chỉnh sửa nhanh"
+                          >
+                            <RefreshCw className="size-3" />
+                            <span>Nạp từ danh sách</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowParagraphComposer((v) => !v)}
+                          className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {showParagraphComposer ? (
+                            <>
+                              <ChevronUp className="size-3" /> Thu gọn
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="size-3" /> Mở khung dán đoạn
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showParagraphComposer && (
+                      <div className="p-3.5 flex flex-col gap-3">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                                Đoạn văn tiếng Việt gốc *
+                              </label>
+                              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                {parsedViPreview.length} câu
+                              </span>
+                            </div>
+                            <textarea
+                              rows={5}
+                              value={rawViParagraph}
+                              onChange={(e) => setRawViParagraph(e.target.value)}
+                              placeholder="Dán hoặc gõ cả đoạn văn tiếng Việt liền mạch tại đây...&#10;VD: Sáng nay tôi đến văn phòng sớm để chuẩn bị cho cuộc họp quan trọng. Đầu tiên, tôi kiểm tra lại email từ khách hàng. Sau đó, tôi gửi bản báo cáo mới nhất cho trưởng nhóm."
+                              className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 text-xs leading-relaxed text-slate-900 dark:text-white resize-y"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                                Đoạn dịch tiếng Anh mẫu (tùy chọn)
+                              </label>
+                              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                {parsedEnPreview.length} câu
+                              </span>
+                            </div>
+                            <textarea
+                              rows={5}
+                              value={rawEnParagraph}
+                              onChange={(e) => setRawEnParagraph(e.target.value)}
+                              placeholder="Dán đoạn dịch tiếng Anh tương ứng (mỗi câu khớp thứ tự với bên trái)...&#10;VD: This morning I arrived at the office early to prepare for an important meeting. First, I checked the emails from the client. Then, I sent the latest report to the team leader."
+                              className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 text-xs leading-relaxed text-slate-900 dark:text-white resize-y"
+                            />
+                          </div>
+                        </div>
+
+                        {parsedViPreview.length > 0 &&
+                          parsedEnPreview.length > 0 &&
+                          parsedViPreview.length !== parsedEnPreview.length && (
+                            <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-3 py-2">
+                              Lưu ý: Đoạn tiếng Việt tách được {parsedViPreview.length} câu còn đoạn
+                              tiếng Anh tách được {parsedEnPreview.length} câu. Hãy kiểm tra lại dấu
+                              chấm câu hoặc vẫn có thể tách rồi chỉnh tay từng cặp bên dưới.
+                            </p>
+                          )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Hệ thống tự chia từng câu để học viên dịch nối tiếp từ câu 1 đến hết đoạn.
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {hasFilledSentences && (
+                              <button
+                                type="button"
+                                onClick={() => handleSplitParagraph(true)}
+                                className="h-8 px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                <span>Nối thêm vào cuối đoạn</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleSplitParagraph(false)}
+                              className="h-8 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                            >
+                              <Scissors className="size-3.5" />
+                              <span>
+                                {hasFilledSentences
+                                  ? "Tách lại toàn bộ đoạn"
+                                  : "Tách thành từng câu"}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {splitFeedbackMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      {splitFeedbackMsg}
+                    </div>
+                  )}
+
+                  {/* Bản xem trước đoạn văn liền mạch (giống góc nhìn học viên) */}
+                  {hasFilledSentences && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80">
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Xem trước đoạn Tiếng Việt (nhấn câu để sửa)
+                        </span>
+                        <p className="text-xs leading-relaxed text-slate-800 dark:text-slate-200">
+                          {sentences.map((s, idx) => (
+                            <React.Fragment key={idx}>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToSentence(idx)}
+                                className="inline text-left rounded px-1 py-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition cursor-pointer"
+                                title={`Mở chỉnh sửa Câu ${idx + 1}`}
+                              >
+                                <sup className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 mr-0.5">
+                                  [{idx + 1}]
+                                </sup>
+                                {s.vi.trim() || (
+                                  <span className="italic text-slate-400">(Trống)</span>
+                                )}
+                              </button>{" "}
+                            </React.Fragment>
+                          ))}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5 md:border-l md:border-slate-200 md:dark:border-slate-700/80 md:pl-3">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                          Xem trước đoạn Tiếng Anh mẫu
+                        </span>
+                        <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                          {sentences.map((s, idx) => (
+                            <React.Fragment key={idx}>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToSentence(idx)}
+                                className="inline text-left rounded px-1 py-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition cursor-pointer"
+                                title={`Mở chỉnh sửa Câu ${idx + 1}`}
+                              >
+                                <sup className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 mr-0.5">
+                                  [{idx + 1}]
+                                </sup>
+                                {s.enSample.trim() || (
+                                  <span className="italic text-amber-600 dark:text-amber-400">
+                                    [Chưa có bản dịch]
+                                  </span>
+                                )}
+                              </button>{" "}
+                            </React.Fragment>
+                          ))}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Thanh công cụ Tab 3: Thu gọn/Mở rộng + AI tạo nối tiếp + Thêm câu thủ công */}
               <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
-                    Tổng: {sentences.length} câu
+                    {mode === "paragraph"
+                      ? `Chi tiết đoạn văn: ${sentences.length} câu nối tiếp`
+                      : `Tổng: ${sentences.length} câu`}
                   </span>
                   {sentences.length > 2 && (
                     <div className="flex items-center gap-1">
@@ -836,28 +1230,36 @@ export function TranslationEditorModal({
                     disabled={aiAppending || aiLoading}
                     onClick={() => handleAiAppendSentences(5)}
                     className="h-8 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/50 dark:hover:bg-purple-950/80 disabled:opacity-50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                    title="AI sinh thêm 5 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                    title={
+                      mode === "paragraph"
+                        ? "AI viết tiếp 5 câu nối mạch đoạn văn hiện tại"
+                        : "AI sinh thêm 5 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                    }
                   >
                     {aiAppending ? (
                       <Loader2 className="size-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="size-3.5" />
                     )}
-                    <span>+5 câu AI</span>
+                    <span>{mode === "paragraph" ? "Viết tiếp +5 câu" : "+5 câu AI"}</span>
                   </button>
                   <button
                     type="button"
                     disabled={aiAppending || aiLoading}
                     onClick={() => handleAiAppendSentences(10)}
                     className="h-8 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                    title="AI sinh thêm 10 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                    title={
+                      mode === "paragraph"
+                        ? "AI viết tiếp 10 câu nối mạch đoạn văn hiện tại"
+                        : "AI sinh thêm 10 câu mới nối tiếp vào cuối (không ghi đè câu cũ)"
+                    }
                   >
                     {aiAppending ? (
                       <Loader2 className="size-3.5 animate-spin" />
                     ) : (
                       <Sparkles className="size-3.5" />
                     )}
-                    <span>+10 câu AI</span>
+                    <span>{mode === "paragraph" ? "Viết tiếp +10 câu" : "+10 câu AI"}</span>
                   </button>
                   <button
                     type="button"
@@ -877,7 +1279,8 @@ export function TranslationEditorModal({
                     }}
                     className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
-                    <Plus className="size-3.5" /> Thêm câu
+                    <Plus className="size-3.5" />{" "}
+                    {mode === "paragraph" ? "Thêm câu vào đoạn" : "Thêm câu"}
                   </button>
                 </div>
               </div>
@@ -887,6 +1290,7 @@ export function TranslationEditorModal({
                 return (
                   <div
                     key={idx}
+                    id={`translation-editor-sentence-${idx}`}
                     className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col gap-3"
                   >
                     {/* Header thẻ câu: hỗ trợ bấm thu gọn / mở rộng nhanh */}
@@ -897,7 +1301,7 @@ export function TranslationEditorModal({
                         className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer group"
                       >
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold shrink-0">
-                          Câu #{idx + 1}
+                          {mode === "paragraph" ? `Đoạn • Câu ${idx + 1}` : `Câu #${idx + 1}`}
                         </span>
                         {isCollapsed ? (
                           <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
@@ -914,7 +1318,31 @@ export function TranslationEditorModal({
                         )}
                       </button>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {mode === "paragraph" && sentences.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveSentence(idx, -1)}
+                              className="size-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                              title="Đưa lên trước trong đoạn"
+                              aria-label="Đưa câu lên trước"
+                            >
+                              <ArrowUp className="size-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === sentences.length - 1}
+                              onClick={() => handleMoveSentence(idx, 1)}
+                              className="size-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                              title="Đưa xuống sau trong đoạn"
+                              aria-label="Đưa câu xuống sau"
+                            >
+                              <ArrowDown className="size-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => toggleSentenceCollapse(idx)}
@@ -931,7 +1359,7 @@ export function TranslationEditorModal({
                           <button
                             type="button"
                             onClick={() => setSentences((prev) => prev.filter((_, i) => i !== idx))}
-                            className="text-xs text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 font-bold cursor-pointer"
+                            className="text-xs text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 font-bold cursor-pointer ml-1"
                           >
                             <Trash2 className="size-3.5" /> Xóa
                           </button>
