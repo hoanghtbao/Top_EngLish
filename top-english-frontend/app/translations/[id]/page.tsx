@@ -134,6 +134,34 @@ interface LiveWordSlot {
 }
 
 /**
+ * Gom danh sách các cách dịch tương đương khác (đã lọc trùng với câu đang hiển thị chính)
+ */
+function getEquivalentTranslations(
+  primaryText: string,
+  sampleAnswer: string,
+  acceptedVariants?: string[],
+): string[] {
+  const seen = new Set<string>();
+  const normKey = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (primaryText.trim()) {
+    seen.add(normKey(primaryText));
+  }
+
+  const results: string[] = [];
+  const pool = [sampleAnswer, ...(acceptedVariants || [])];
+  for (const item of pool) {
+    const trimmed = (item || "").trim();
+    if (!trimmed) continue;
+    const key = normKey(trimmed);
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push(trimmed);
+    }
+  }
+  return results;
+}
+
+/**
  * Tạo khung ký tự *** theo từng từ của câu mẫu và tô màu xanh/đỏ theo thời gian thực khi người học gõ.
  * - Hỗ trợ bung dạng viết tắt (I'd -> I would, don't -> do not) để không bị lệch màu đỏ oan.
  * - Tự bám theo biến thể đồng nghĩa (acceptedVariants) khớp nhất với phần người học đang gõ.
@@ -1346,32 +1374,73 @@ function TranslationPracticeContent() {
                       </div>
                     )}
 
-                    <div className="p-3 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-extrabold uppercase text-slate-500">
-                          {lastResult.isCorrect ? "Câu mẫu tham khảo" : "Gợi ý sửa chuẩn"}
+                    {(() => {
+                      const primaryAnswer = lastResult.isCorrect
+                        ? lastResult.naturalAlternative || lastResult.sampleAnswer
+                        : lastResult.correctedSuggestion || lastResult.sampleAnswer;
+                      const equivalentList = getEquivalentTranslations(
+                        primaryAnswer,
+                        currentSentence.enSample,
+                        currentSentence.acceptedVariants,
+                      );
+
+                      return (
+                        <div className="flex flex-col gap-2">
+                          <div className="p-3 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-extrabold uppercase text-slate-500">
+                                {lastResult.isCorrect ? "Đáp án mẫu" : "Gợi ý sửa chuẩn"}
+                              </div>
+                              <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                                {primaryAnswer}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => speakText(primaryAnswer)}
+                              aria-label="Nghe câu chuẩn"
+                              className="size-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                            >
+                              <Volume2 className="size-4" />
+                            </button>
+                          </div>
+
+                          {equivalentList.length > 0 && (
+                            <div className="p-3 rounded-xl bg-white/65 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 flex flex-col gap-1.5">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                                <Sparkles className="size-3" />
+                                <span>
+                                  Các cách dịch tương đương khác ({equivalentList.length})
+                                </span>
+                              </div>
+                              <ul className="flex flex-col gap-1.5">
+                                {equivalentList.map((variant, vIdx) => (
+                                  <li
+                                    key={vIdx}
+                                    className="flex items-start justify-between gap-2 text-xs sm:text-[13px] text-slate-700 dark:text-slate-200 pt-1 border-t border-slate-200/60 dark:border-slate-800/80 first:pt-0 first:border-t-0"
+                                  >
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <span className="mt-0.5 size-4 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                                        {vIdx + 1}
+                                      </span>
+                                      <span className="leading-relaxed font-medium">{variant}</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => speakText(variant)}
+                                      aria-label={`Nghe cách dịch tương đương ${vIdx + 1}`}
+                                      className="size-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-emerald-600 hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                                    >
+                                      <Volume2 className="size-3.5" />
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                          {lastResult.isCorrect
-                            ? lastResult.naturalAlternative || lastResult.sampleAnswer
-                            : lastResult.correctedSuggestion || lastResult.sampleAnswer}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          speakText(
-                            lastResult.isCorrect
-                              ? lastResult.naturalAlternative || lastResult.sampleAnswer
-                              : lastResult.correctedSuggestion || lastResult.sampleAnswer,
-                          )
-                        }
-                        aria-label="Nghe câu chuẩn"
-                        className="size-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                      >
-                        <Volume2 className="size-4" />
-                      </button>
-                    </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
