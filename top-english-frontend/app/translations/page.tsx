@@ -17,8 +17,10 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  KeyRound,
   Languages,
   ListChecks,
+  PenLine,
   Plus,
   Search,
   Send,
@@ -427,17 +429,24 @@ export default function TranslationsListPage() {
                       </p>
                     </div>
 
-                    {/* Counts */}
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <span className="px-2.5 py-1 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-100 dark:border-slate-800">
-                        📐 {lesson.formulas?.length || 0} công thức
+                    {/* Metadata gọn tinh tế bằng SVG icon */}
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <PenLine className="size-3.5 text-emerald-500" />
+                        {total} câu
                       </span>
-                      <span className="px-2.5 py-1 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-100 dark:border-slate-800">
-                        🔑 {lesson.keyVocabs?.length || 0} từ khóa
-                      </span>
-                      <span className="px-2.5 py-1 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-100 dark:border-slate-800">
-                        ✍️ {total} câu dịch
-                      </span>
+                      {(lesson.formulas?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1">
+                          <BookOpen className="size-3.5 text-teal-500" />
+                          {lesson.formulas.length} công thức
+                        </span>
+                      )}
+                      {(lesson.keyVocabs?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1">
+                          <KeyRound className="size-3.5 text-blue-500" />
+                          {lesson.keyVocabs.length} từ khóa
+                        </span>
+                      )}
                     </div>
 
                     {/* Per-lesson student progress */}
@@ -467,53 +476,56 @@ export default function TranslationsListPage() {
                     </Link>
 
                     {isStaff && (
-                      <div className="flex items-center justify-between gap-1 pt-1">
+                      <div className="flex items-center justify-between gap-1.5 pt-1">
                         <button
                           type="button"
                           onClick={() => {
                             setEditingLesson(lesson);
                             setEditorOpen(true);
                           }}
-                          className="flex-1 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                          title="Chỉnh sửa bài dịch"
+                          className="flex-1 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          aria-label={`Chỉnh sửa bài ${lesson.title}`}
                         >
-                          <Edit3 className="size-3" /> Sửa
+                          <Edit3 className="size-3.5" /> Sửa
                         </button>
                         <button
                           type="button"
                           onClick={() => setAssignLesson(lesson)}
-                          className="flex-1 h-8 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                          title="Giao cho lớp học"
+                          className="flex-1 h-9 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          aria-label={`Giao bài ${lesson.title} cho lớp học`}
                         >
-                          <Send className="size-3" /> Giao lớp
+                          <Send className="size-3.5" /> Giao lớp
                         </button>
                         <button
                           type="button"
                           onClick={() => handleToggleStatus(lesson)}
-                          className="size-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                          className="size-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
                           title={lesson.status === "draft" ? "Xuất bản" : "Chuyển về nháp"}
+                          aria-label={lesson.status === "draft" ? "Xuất bản bài dịch" : "Chuyển bài dịch về nháp"}
                         >
                           {lesson.status === "draft" ? (
-                            <Eye className="size-3.5" />
+                            <Eye className="size-4" />
                           ) : (
-                            <EyeOff className="size-3.5" />
+                            <EyeOff className="size-4" />
                           )}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDuplicate(lesson)}
-                          className="size-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                          className="size-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
                           title="Nhân bản"
+                          aria-label={`Nhân bản bài ${lesson.title}`}
                         >
-                          <Copy className="size-3.5" />
+                          <Copy className="size-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDelete(lesson)}
-                          className="size-8 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center cursor-pointer"
+                          className="size-9 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center cursor-pointer transition-colors"
                           title="Xóa bài"
+                          aria-label={`Xóa bài ${lesson.title}`}
                         >
-                          <Trash2 className="size-3.5" />
+                          <Trash2 className="size-4" />
                         </button>
                       </div>
                     )}
